@@ -1346,8 +1346,11 @@ def vcp_input_echoes(bus, code: str):
     answer just read. Under one bus lock it reads brightness (0x10), then 0x60,
     then contrast (0x12), then 0x60: a real input stays put across reads a
     fraction of a second apart, while an echo follows the feature read before
-    it. True on an echo, False when none was seen (or could not be checked),
-    None while the bus lock is held elsewhere."""
+    it. True on an echo, and when every 0x60 read matched the feature read
+    before it without changing (brightness, contrast and the code all equal:
+    nothing tells it from an echo, so the code is not trusted). False once a
+    0x60 read differs from the feature read before it (an echo never does), or
+    when it could not be checked; None while the bus lock is held elsewhere."""
     if not re.fullmatch(r"\d{1,6}", str(bus or "")):
         return False
     try:
@@ -1363,10 +1366,12 @@ def vcp_input_echoes(bus, code: str):
             after = _vcp_low_byte(bus, "60")
             if value is None or after is None:
                 return False
-            if after == value and after != last:
+            if after != value:
+                return False
+            if after != last:
                 return True
             last = after
-        return False
+        return True
     finally:
         _unlock(fd)
 

@@ -512,6 +512,11 @@ class DdcReadTest(_DdcReadBase):
             self.assertIs(ctl.vcp_input_echoes("7", "0x11"), False)
         with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(same, True)):
             self.assertIs(ctl.vcp_input_echoes("7", "0x11"), True)
+        # Brightness = contrast = the echoed code: nothing tells it apart, so it is
+        # not trusted (an Acer at 50/50 whose learned 0x51 was an echo of 81).
+        flat = {"start": 50, "10": 50, "12": 50}
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(flat, True)):
+            self.assertIs(ctl.vcp_input_echoes("7", "0x32"), True)
         # Unreadable brightness, a bad bus, or a held brightness lock never call it an echo.
         with mock.patch.object(ctl.subprocess, "run", return_value=completed("VCP 10 ERR\n")):
             self.assertIs(ctl.vcp_input_echoes("7", "0x11"), False)
