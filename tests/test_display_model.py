@@ -917,7 +917,7 @@ TestCase {
     function test_ddc_detected_bus_is_kept_per_connection_and_detect_is_scoped() {
         var fresh = Model.ddcFresh("DP-5", 0, false)
         compare(fresh.detectedBus, "")
-        compare(Model.ddcReadArgs([{ fp: "a", name: "DP-5" }], { a: fresh }), ["--detect", "DP-5", "DP-5"])
+        compare(Model.ddcReadArgs([{ fp: "a", name: "DP-5" }], { a: fresh }), ["--detect", "DP-5", "--echo-check", "DP-5", "DP-5"])
         var r = Model.ddcTransition(fresh, { status: "ok", code: "0x11", bus: "13" }, { fp: "a", now: 10000, savedL: "" })
         compare(r.state.detectedBus, "13")
         // A bad bus is ignored; a reading without one keeps the known bus.
@@ -928,7 +928,7 @@ TestCase {
         var sysfs = watching("0x0f", "DP-2").state
         var states = { a: w, b: sysfs, c: Model.ddcFresh("HDMI-A-1", 0, false) }
         compare(Model.ddcReadArgs([{ fp: "a", name: "DP-5" }, { fp: "b", name: "DP-2" }, { fp: "c", name: "HDMI-A-1" }], states),
-                ["--detect", "HDMI-A-1", "DP-5:13@ddc", "DP-2@ddc", "HDMI-A-1"])
+                ["--detect", "HDMI-A-1", "--echo-check", "HDMI-A-1", "DP-5:13@ddc", "DP-2@ddc", "HDMI-A-1"])
         // A watching DDC monitor never asks for detect or probes SCDC.
         compare(Model.ddcReadArgs([{ fp: "b", name: "DP-2" }], states), ["DP-2@ddc"])
         // Reconnect, port move and resume all forget the bus.
@@ -1673,6 +1673,41 @@ TestCase {
         compare(grace.state.state, "WATCHING")
     }
 
+    function test_ddc_echoing_vcp_60_is_never_learned_or_trusted() {
+        // Acer XZ306C X: VCP 0x60 echoes the last feature read (brightness 81
+        // reads back as 0x51), so its "input" changed with every brightness read.
+        function echoScdc(v) { return { status: "ok", signal: "scdc", scdc: v, echo: true } }
+        var echoAmb = { status: "ambiguous", echo: true }
+        // Probing asks the helper for an echo check; an echo comes back as SCDC,
+        // and a lock moves the monitor to SCDC without learning anything.
+        var fresh = Model.ddcFresh("HDMI-A-1", 0, false)
+        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1" }], { fp: fresh }),
+                ["--detect", "HDMI-A-1", "--echo-check", "HDMI-A-1", "HDMI-A-1"])
+        var viaScdc = feed(fresh, [echoScdc("locked"), echoScdc("locked")], 10000, "0x51")
+        compare([viaScdc.state.state, viaScdc.state.mode, viaScdc.state.ddcEcho], ["WATCHING", "scdc", true])
+        compare(viaScdc.learns, [])
+        // No readable SCDC (a half-locked link) with a stale learned input and
+        // HDCP: it gives up instead of waiting in UNVERIFIED for the echoed code.
+        var hdcp = Model.ddcCopyState(fresh)
+        hdcp.hdcpCapable = true
+        compare(feed(hdcp, [echoAmb, echoAmb, echoAmb], 10000, "0x51").state.state, "UNSUPPORTED")
+        compare(feed(hdcp, [amb(), amb(), amb()], 10000, "0x51").state.state, "UNVERIFIED")
+        // Already watched through DDC (learned before echoes were caught): steady
+        // reads skip the check, but a different code asks for one before it can
+        // count toward a pause, and an echo never pauses.
+        var w = watching("0x51")
+        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1", mode: "ddc" }], { fp: w.state }), ["HDMI-A-1@ddc"])
+        var c1 = feed(w.state, [ok("0x1f")], w.t, "0x51")
+        compare(c1.state.otherStreak, 1)
+        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1", mode: "ddc" }], { fp: c1.state }),
+                ["--echo-check", "HDMI-A-1", "HDMI-A-1@ddc"])
+        var relocked = feed(c1.state, [echoScdc("locked")], c1.t, "0x51", true, 1000)
+        compare([relocked.state.state, relocked.state.mode, relocked.state.otherStreak], ["WATCHING", "scdc", 0])
+        var churn = feed(c1.state, [echoScdc("unlocked"), ok("0x1f"), echoAmb, ok("0x32"), echoAmb, ok("0x64"), echoAmb],
+                         c1.t, "0x51", true, 1000)
+        compare([churn.state.state, churn.state.otherStreak, churn.state.ddcEcho], ["WATCHING", 0, true])
+    }
+
     function test_monitor_without_scdc_falls_back_to_ddc_vcp_60() {
         // DP / HDMI 1.4: the helper answers with VCP 0x60 (SCDC "none" falls through).
         var dp = feed(Model.ddcFresh("DP-1", 0, false), [ok("0x0f"), ok("0x0f")], 10000, "")
@@ -1737,14 +1772,14 @@ TestCase {
         var resumedHdcp = Model.ddcResume({ fp: withBus }, 500000)
         verify(resumedHdcp.fp.hdcpCapable)
         compare(resumedHdcp.fp.detectedBus, "")
-        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1" }], resumedHdcp), ["--detect", "HDMI-A-1", "HDMI-A-1@ddc+hdcp"])
+        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1" }], resumedHdcp), ["--detect", "HDMI-A-1", "--echo-check", "HDMI-A-1", "HDMI-A-1@ddc+hdcp"])
         var acOffResume = feed(resumedHdcp.fp, [pwrOff], 510000, "0x11")
         compare([acOffResume.state.state, acOffResume.state.mode, acOffResume.state.expected], ["UNVERIFIED", "ddc", "0x11"])
         var wokenAfterSuspend = feed(acOffResume.state, [hdcpOk], acOffResume.t, "0x11")
         compare(wokenAfterSuspend.state.state, "WATCHING")
         var noBusResume = feed(resumedHdcp.fp, [amb(), amb(), amb()], 510000, "0x11")
         compare([noBusResume.state.state, noBusResume.state.mode, noBusResume.state.expected], ["UNVERIFIED", "ddc", "0x11"])
-        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1" }], { fp: noBusResume.state }), ["--detect", "HDMI-A-1", "HDMI-A-1@ddc+hdcp"])
+        compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1" }], { fp: noBusResume.state }), ["--detect", "HDMI-A-1", "--echo-check", "HDMI-A-1", "HDMI-A-1@ddc+hdcp"])
         var suspHdcp = Model.ddcCopyState(withBus)
         suspHdcp.state = "SUSPENDED"
         var reprobedHdcp = Model.ddcReprobe({ fp: suspHdcp }, 520000)

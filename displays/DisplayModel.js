@@ -1832,6 +1832,8 @@ function ddcFresh(connector, now, hotplugged, recentPauses) {
     // HDMI HDCP RX (0x3A) answered while lit: detects soft/hard power-off on
     // DDC/CI monitors and mirror-parks so the HDMI link stays alive for wake.
     hdcpCapable: false,
+    // VCP 0x60 was caught echoing the last feature read: never trust its code.
+    ddcEcho: false,
     scdcLocks: 0,
     pausedReason: "",
     otherCode: "",
@@ -1931,6 +1933,9 @@ function ddcTransition(st, reading, ctx) {
   var powerOff = status === "ok" && reading.signal === "power" && reading.power === "off"
   var code = status === "ok" && !scdc && !powerOff ? ddcCode(reading.code) : ""
   if (status === "ok" && !code && !scdc && !powerOff) status = "ambiguous"
+  // VCP 0x60 only echoes the last feature this monitor answered: its input
+  // code is never learned or trusted (the helper sent SCDC or nothing instead).
+  if (reading && reading.echo === true) s.ddcEcho = true
   if (reading && reading.hdcp === true && s.state !== "PAUSED") {
     s.hdcpCapable = true
     if (s.mode === "ddc") s.pauseMode = "mirror"
@@ -2050,7 +2055,7 @@ function ddcTransition(st, reading, ctx) {
       if (s.probeSawScdc) {
         ddcSetMode(s, "scdc")
         s.state = "UNVERIFIED"
-      } else if (s.hdcpCapable === true && savedGiveUpL) {
+      } else if (s.hdcpCapable === true && savedGiveUpL && s.ddcEcho !== true) {
         // Known HDMI DDC+HDCP monitor unreachable right after resume/reprobe
         // (e.g. powered off without a sysfs bus): keep waiting in UNVERIFIED
         // instead of dropping to UNSUPPORTED.
@@ -2504,6 +2509,7 @@ function ddcDue(states, pollable, now) {
 // or paused monitor never makes the helper run `ddcutil detect`.
 function ddcReadArgs(targets, states) {
   var detect = []
+  var echo = []
   var specs = []
   var list = Array.isArray(targets) ? targets : []
   for (var i = 0; i < list.length; i++) {
@@ -2517,8 +2523,19 @@ function ddcReadArgs(targets, states) {
     specs.push((bus ? t.name + ":" + bus : t.name) + suffix)
     if (!bus && !scdc && (st.state === "UNPROBED" || st.state === "PROBING"
         || (st.state === "UNVERIFIED" && st.hdcpCapable === true))) detect.push("--detect", t.name)
+    if (!scdc && ddcTrustsNextCode(st)) echo.push("--echo-check", t.name)
   }
-  return detect.concat(specs)
+  return detect.concat(echo, specs)
+}
+
+// True while the next VCP 0x60 code read for `st` would be trusted: learned
+// (probing), taken as this PC again (unverified, snoozed), or counted toward a
+// pause (confirming a switch). Those reads ask the helper to rule out a monitor
+// whose 0x60 only echoes the last feature it answered; steady reads do not.
+function ddcTrustsNextCode(st) {
+  if (!st) return false
+  if (st.state === "UNPROBED" || st.state === "PROBING" || st.state === "UNVERIFIED" || st.state === "SNOOZED") return true
+  return st.state === "WATCHING" && st.otherStreak > 0
 }
 
 // Readings for a `ddc-read` that failed outright (crash, bad output): every

@@ -481,7 +481,77 @@ class DdcReadTest(_DdcReadBase):
 
     def test_cli_args_name_detect_targets_explicitly(self):
         self.assertEqual(ctl.parse_ddc_read_args(["--detect", "DP-5", "DP-5", "HDMI-A-1:7"]),
-                         (["DP-5", "HDMI-A-1:7"], ["DP-5"]))
+                         (["DP-5", "HDMI-A-1:7"], ["DP-5"], []))
+        self.assertEqual(ctl.parse_ddc_read_args(["--echo-check", "HDMI-A-1", "HDMI-A-1@ddc+hdcp"]),
+                         (["HDMI-A-1@ddc+hdcp"], [], ["HDMI-A-1"]))
+
+    @staticmethod
+    def _ddcutil(values, echoes):
+        """A fake `ddcutil getvcp`: `values` per feature; with `echoes`, VCP 60
+        answers the last other feature's value (Acer XZ306C X), else 0x11."""
+        last = {"value": values["start"]}
+
+        def run(cmd, **_kwargs):
+            feature = cmd[cmd.index("getvcp") + 1]
+            if feature == "60":
+                code = last["value"] if echoes else 0x11
+                return completed(f"VCP 60 SNC x{code:02x}\n")
+            last["value"] = values[feature]
+            return completed(f"VCP {feature} C {values[feature]} 100\n")
+        return run
+
+    def test_echo_check_rejects_a_vcp_60_that_echoes_the_last_feature_read(self):
+        acer = {"start": 81, "10": 31, "12": 50}
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, True)):
+            self.assertIs(ctl.vcp_input_echoes("7", "0x51"), True)
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, False)):
+            self.assertIs(ctl.vcp_input_echoes("7", "0x11"), False)
+        # A real input that happens to equal brightness is told apart by contrast.
+        same = {"start": 17, "10": 17, "12": 50}
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(same, False)):
+            self.assertIs(ctl.vcp_input_echoes("7", "0x11"), False)
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(same, True)):
+            self.assertIs(ctl.vcp_input_echoes("7", "0x11"), True)
+        # Unreadable brightness, a bad bus, or a held brightness lock never call it an echo.
+        with mock.patch.object(ctl.subprocess, "run", return_value=completed("VCP 10 ERR\n")):
+            self.assertIs(ctl.vcp_input_echoes("7", "0x11"), False)
+        self.assertIs(ctl.vcp_input_echoes("7;1", "0x11"), False)
+        import fcntl
+        with open(self.runtime / "omarchy-brightness-display.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.object(ctl.subprocess, "run") as run:
+                self.assertIsNone(ctl.vcp_input_echoes("7", "0x11"))
+            run.assert_not_called()
+
+    def test_ddc_read_reports_scdc_instead_of_an_echoed_code(self):
+        acer = {"start": 81, "10": 31, "12": 50}
+        locked = {"status": "ok", "signal": "scdc", "scdc": "locked"}
+        # Without --echo-check a steady read is unchanged (no extra bus traffic).
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, True)) as run, \
+                mock.patch.object(ctl, "read_hdcp_present", return_value={"status": "ok"}):
+            steady = ctl.ddc_read(["HDMI-A-1@ddc+hdcp"])
+        self.assertEqual(steady["readings"]["HDMI-A-1"], {"status": "ok", "code": "0x51", "hdcp": True})
+        self.assertEqual(run.call_count, 1)
+        # Probing (no suffix): SCDC half-locked, VCP 60 echoes -> SCDC re-read, never a code.
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, True)), \
+                mock.patch.object(ctl, "read_hdcp_present", return_value={"status": "ok"}), \
+                mock.patch.object(ctl, "read_scdc_status", side_effect=[{"status": "ambiguous"}, locked]):
+            probe = ctl.ddc_read(["HDMI-A-1"], echo_check=["HDMI-A-1"])
+        self.assertEqual(probe["readings"]["HDMI-A-1"], dict(locked, echo=True))
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, True)), \
+                mock.patch.object(ctl, "read_hdcp_present", return_value={"status": "ok"}), \
+                mock.patch.object(ctl, "read_scdc_status", return_value={"status": "ambiguous"}):
+            half = ctl.ddc_read(["HDMI-A-1@ddc+hdcp"], echo_check=["HDMI-A-1"])
+        self.assertEqual(half["readings"]["HDMI-A-1"], {"status": "ambiguous", "echo": True})
+        # DisplayPort has no SCDC: ambiguous. A monitor that does not echo keeps its code.
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, True)), \
+                mock.patch.object(ctl, "read_scdc_status") as scdc_probe:
+            dp = ctl.ddc_read(["DP-2@ddc"], echo_check=["DP-2"])
+        self.assertEqual(dp["readings"]["DP-2"], {"status": "ambiguous", "echo": True})
+        scdc_probe.assert_not_called()
+        with mock.patch.object(ctl.subprocess, "run", side_effect=self._ddcutil(acer, False)):
+            real = ctl.ddc_read(["DP-2@ddc"], echo_check=["DP-2"])
+        self.assertEqual(real["readings"]["DP-2"], {"status": "ok", "code": "0x11"})
 
     def test_detect_takes_the_brightness_lock_and_is_busy_when_held(self):
         import fcntl
@@ -960,7 +1030,7 @@ class ScdcTest(_DdcReadBase):
         with mock.patch.object(ctl, "ddc_read", return_value=probe) as read, \
                 mock.patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(ctl.main(["ddc-read"]), 0)
-        read.assert_called_once_with([], detect=[])
+        read.assert_called_once_with([], detect=[], echo_check=[])
 
     def test_suspend_clock_ms_reports_boottime_minus_monotonic(self):
         self.suspend_clock.stop()
@@ -1025,7 +1095,7 @@ class ScdcTest(_DdcReadBase):
 
     def test_cli_passes_scdc_specs_through(self):
         self.assertEqual(ctl.parse_ddc_read_args(["HDMI-A-1:7@scdc", "--detect", "DP-5", "DP-5"]),
-                         (["HDMI-A-1:7@scdc", "DP-5"], ["DP-5"]))
+                         (["HDMI-A-1:7@scdc", "DP-5"], ["DP-5"], []))
 
 
 class MirrorParkTest(unittest.TestCase):

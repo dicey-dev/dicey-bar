@@ -179,7 +179,11 @@ multi-monitor manager (and deduplicates `dicey.displays` if both IDs appear in
     also catches soft/hard power-off (even when the standby MCU keeps EDID and
     DDC/CI alive) and mirror-parks the monitor so its HDMI link stays ready to
     wake. This needs `ddcutil`; monitors with neither (many TVs over HDMI 1.4)
-    are simply left alone.
+    are simply left alone. Before an input code is learned or counted toward a
+    pause, the bar reads brightness and contrast between two `0x60` reads: a
+    monitor whose `0x60` only echoes the last value it answered (such as the
+    Acer XZ306C X) is never watched through DDC/CI, and falls back to SCDC
+    when it has it.
 
   Both fail open: a monitor that stops answering while paused is woken, an
   unreadable answer never pauses anything, the last lit display (counting a
