@@ -221,8 +221,49 @@ Panel {
     return desc || String(m.name || "")
   }
 
+  property var draftNeighbours: ({})
+  property var draftExtendedPositions: ({})
+  property bool draftLayoutEdited: false
+
+  function snapshotNeighbours() {
+    var next = {}
+    for (var k in draftNeighbours) next[k] = draftNeighbours[k]
+    var allExtended = true
+    var ext = {}
+    var activeCount = 0
+    for (var i = 0; i < draft.length; i++) {
+      var o = draft[i]
+      if (!o || !o.fp || o.autoOff) continue
+      if (!o.enabled || o.mirrorOf) {
+        allExtended = false
+        continue
+      }
+      activeCount++
+      ext[o.fp] = { x: o.x, y: o.y }
+      var nb = Model.neighbourOf(o, draft)
+      if (nb) next[o.fp] = nb
+    }
+    draftNeighbours = next
+    if (allExtended && activeCount >= 2 && Object.keys(draftExtendedPositions).length === 0) {
+      draftExtendedPositions = ext
+      draftLayoutEdited = false
+    }
+  }
+
+  function availableModesByName() {
+    var map = {}
+    for (var i = 0; i < liveMonitors.length; i++) {
+      var m = liveMonitors[i]
+      if (m && m.name) map[m.name] = m.availableModes || []
+    }
+    return map
+  }
+
   function resetDraft() {
     draft = live.map(copyOutput)
+    draftNeighbours = ({})
+    draftExtendedPositions = ({})
+    draftLayoutEdited = false
     edited = false
     if (selected >= draft.length) selected = 0
   }
@@ -278,7 +319,15 @@ Panel {
 
   function applyPreset(preset) {
     if (!draft.length) return
-    draft = Model.applyLayoutPreset(draft, preset)
+    snapshotNeighbours()
+    draft = Model.applyLayoutPreset(
+      draft,
+      preset,
+      service ? service.memory : null,
+      availableModesByName(),
+      draftNeighbours,
+      draftLayoutEdited ? false : draftExtendedPositions
+    )
     edited = true
   }
 
@@ -310,6 +359,10 @@ Panel {
   }
 
   function pickTextSize(px) {
+    if (service && service.isDevInstance) {
+      showNotice("Text size is disabled in dev mode")
+      return
+    }
     var clean = Model.cleanTextSize(px)
     if (clean === null) return
     draftTextSize = clean
@@ -413,6 +466,9 @@ Panel {
     var options = {}
     if (textSizeEdited) options.textSize = draftTextSize
     if (nightLightEdited) options.nightLight = { enabled: shownNightLightOn, kelvin: shownKelvin }
+    if (Object.keys(draftNeighbours).length > 0) options.savedNeighbours = draftNeighbours
+    if (draftLayoutEdited) options.layoutEdited = true
+    else if (Object.keys(draftExtendedPositions).length > 0) options.extendedPositions = draftExtendedPositions
     var snap = {
       textSizeEdited: textSizeEdited,
       openedTextSize: openedTextSize,
@@ -453,42 +509,26 @@ Panel {
     return current ? current.name : ""
   }
 
-  // Compatible with stock `omarchy.monitor` IPC so brightness hotkeys and
-  // `omarchy launch monitor` route directly to this unified panel.
-  ShellIpc {
-    target: "omarchy.monitor"
+  property var _registeredService: null
 
-    function brightness(percent: string): string {
-      var val = Number(percent)
-      var target = root.focusedOutputName()
-      if (!target || !isFinite(val)) return "error invalid brightness"
-      var clamped = Math.max(1, Math.min(100, Math.round(val)))
-      if (root.service) root.service.enqueueBrightness(target, clamped)
-      if (root.opened && root.current && root.current.name === target)
-        root.brightness = clamped
-      return "got " + clamped
+  function syncWidgetRegistration() {
+    if (_registeredService && _registeredService !== service) {
+      _registeredService.unregisterWidget(root)
+      _registeredService = null
     }
-
-    function state(): string {
-      return JSON.stringify({
-        brightness: root.brightness,
-        brightnessAvailable: root.brightnessAvailable,
-        focusedMonitor: root.focusedOutputName(),
-        scale: root.current ? String(root.current.scale) : "",
-        displays: root.liveMonitors
-      })
+    if (service && _registeredService !== service) {
+      service.registerWidget(root)
+      _registeredService = service
     }
+  }
 
-    function wakeDisplays(): string {
-      var count = root.service ? root.service.wakeAllDisplays() : 0
-      return "woke " + count
+  onServiceChanged: syncWidgetRegistration()
+  Component.onCompleted: syncWidgetRegistration()
+  Component.onDestruction: {
+    if (_registeredService) {
+      _registeredService.unregisterWidget(root)
+      _registeredService = null
     }
-
-    function open() { root.open() }
-    function close() { root.close() }
-    function toggle() { root.toggle() }
-    function show() { root.open() }
-    function hide() { root.close() }
   }
 
   readonly property string hostScreenName: (button.QsWindow && button.QsWindow.window && button.QsWindow.window.screen)
@@ -1295,14 +1335,17 @@ Panel {
                       return
                     }
                     var turningOn = !root.current.enabled
-                    var patch = { enabled: turningOn }
-                    if (turningOn) {
-                      var saved = root.service && root.service.memory && root.service.memory.monitors
-                        ? root.service.memory.monitors[root.current.fp] : null
-                      var mode = Model.ensureEnabledMode(root.current, root.currentMonitor ? root.currentMonitor.availableModes : [], saved)
-                      if (mode) patch.mode = mode
-                    }
-                    root.update(root.selected, patch, true)
+                    if (!turningOn) root.snapshotNeighbours()
+                    root.draft = Model.toggleOutputEnabled(
+                      root.draft,
+                      root.selected,
+                      turningOn,
+                      root.service ? root.service.memory : null,
+                      root.currentMonitor ? root.currentMonitor.availableModes : [],
+                      root.draftNeighbours,
+                      root.draftLayoutEdited ? false : root.draftExtendedPositions
+                    )
+                    root.edited = true
                   }
                 }
               }
@@ -1400,7 +1443,18 @@ Panel {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Unmirror"
                 accented: true
-                onClicked: root.update(root.selected, { mirrorOf: "" }, true)
+                onClicked: {
+                  root.draft = Model.toggleOutputEnabled(
+                    root.draft,
+                    root.selected,
+                    true,
+                    root.service ? root.service.memory : null,
+                    root.currentMonitor ? root.currentMonitor.availableModes : [],
+                    root.draftNeighbours,
+                    root.draftLayoutEdited ? false : root.draftExtendedPositions
+                  )
+                  root.edited = true
+                }
               }
             }
           }
@@ -2041,6 +2095,8 @@ Panel {
 
                   SegmentedBar {
                     width: parent.width
+                    enabled: !(root.service && root.service.isDevInstance)
+                    opacity: enabled ? 1.0 : 0.45
                     options: {
                       var out = []
                       for (var i = 0; i < root.textSizeStops.length; i++)
@@ -2054,7 +2110,9 @@ Panel {
                   Text {
                     width: parent.width
                     textFormat: Text.PlainText
-                    text: "Use Scale above for per-monitor size"
+                    text: (root.service && root.service.isDevInstance)
+                      ? "Disabled in dev mode · keeps OS config untouched"
+                      : "Use Scale above for per-monitor size"
                     color: root.muted
                     font.family: root.fontName
                     font.pixelSize: Math.max(9, Style.font.caption - 1)
@@ -2676,6 +2734,8 @@ Panel {
                 var next = root.draft.map(root.copyOutput)
                 next[index].x = r.x
                 next[index].y = r.y
+                root.draftExtendedPositions = ({})
+                root.draftLayoutEdited = true
                 root.edited = true
                 root.draft = Model.solve(next, index, 0)
               }

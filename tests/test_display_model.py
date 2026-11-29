@@ -410,6 +410,226 @@ TestCase {
         compare(recovered, { w: 2560, h: 1440, hz: 100 })
     }
 
+    function test_disable_and_reenable_preserves_relative_position() {
+        // External monitor centered above the laptop: HDMI-A-1 (0,0) 2560x1440, eDP-1 (320,1440) 1920x1080.
+        var topExt = monitor("HDMI-A-1", "BNQ", "BenQ GW2790Q", "ET97T00426087", 2560, 1440, 100, 0, 0)
+        var botLap = monitor("eDP-1", "LG Display", "0x0753", "", 1920, 1080, 60, 320, 1440, { physicalWidth: 310 })
+        var initial = Model.derive([botLap, topExt], {}, {})
+        var mem = Model.remember({}, initial, "2026-11-29T10:00:00Z")
+        // 1. Disable HDMI-A-1, Apply, Hyprland reports it disabled at 0,0 / 0x0 and eDP-1 at 0,0.
+        var disabledDraft = Model.toggleOutputEnabled(initial, 1, false, mem, topExt.availableModes, {})
+        compare(byName(disabledDraft, "HDMI-A-1").enabled, false)
+        compare([byName(disabledDraft, "eDP-1").x, byName(disabledDraft, "eDP-1").y], [0, 0])
+        var memAfterOff = Model.remember(mem, disabledDraft, "2026-11-29T10:01:00Z")
+        var liveAfterOff = Model.planFromLive([
+            Object.assign({}, botLap, { x: 0, y: 0 }),
+            Object.assign({}, topExt, { disabled: true, x: 0, y: 0, width: 0, height: 0, refreshRate: 0, scale: 1, transform: 0 })
+        ], memAfterOff)
+        // Re-enabling via power switch restores HDMI-A-1 centered ABOVE eDP-1 (0,0 / 320,1440), not right of it.
+        var reenabled = Model.toggleOutputEnabled(liveAfterOff, 1, true, memAfterOff, topExt.availableModes, {})
+        compare([byName(reenabled, "HDMI-A-1").enabled, byName(reenabled, "HDMI-A-1").x, byName(reenabled, "HDMI-A-1").y], [true, 0, 0])
+        compare([byName(reenabled, "eDP-1").x, byName(reenabled, "eDP-1").y], [320, 1440])
+        // 2. Extend preset from disabled also restores relative position and mode.
+        var extended = Model.applyLayoutPreset(liveAfterOff, "extend", memAfterOff, { "HDMI-A-1": topExt.availableModes }, {})
+        compare([byName(extended, "HDMI-A-1").x, byName(extended, "HDMI-A-1").y], [0, 0])
+        compare([byName(extended, "eDP-1").x, byName(extended, "eDP-1").y], [320, 1440])
+        // 3. Disabling eDP-1 instead and re-enabling restores eDP-1 centered BELOW HDMI-A-1.
+        var lapOffDraft = Model.toggleOutputEnabled(initial, 0, false, mem, botLap.availableModes, {})
+        var memLapOff = Model.remember(mem, lapOffDraft, "2026-11-29T10:02:00Z")
+        var liveLapOff = Model.planFromLive([
+            Object.assign({}, botLap, { disabled: true, x: 0, y: 0, width: 0, height: 0, refreshRate: 0 }),
+            Object.assign({}, topExt, { x: 0, y: 0 })
+        ], memLapOff)
+        var lapBack = Model.toggleOutputEnabled(liveLapOff, 0, true, memLapOff, botLap.availableModes, {})
+        compare([byName(lapBack, "HDMI-A-1").x, byName(lapBack, "HDMI-A-1").y], [0, 0])
+        compare([byName(lapBack, "eDP-1").x, byName(lapBack, "eDP-1").y], [320, 1440])
+        // 4. Same-draft unsaved drag -> disable -> re-enable preserves the dragged side via cachedNeighbours.
+        var dragged = initial.map(function(o) { return Object.assign({}, o, { mode: Object.assign({}, o.mode) }) })
+        byName(dragged, "HDMI-A-1").x = 0
+        byName(dragged, "HDMI-A-1").y = 0
+        byName(dragged, "eDP-1").x = 2560
+        byName(dragged, "eDP-1").y = 180
+        var cached = {}
+        cached[byName(dragged, "HDMI-A-1").fp] = Model.neighbourOf(byName(dragged, "HDMI-A-1"), dragged)
+        var sameOff = Model.toggleOutputEnabled(dragged, 1, false, mem, topExt.availableModes, cached)
+        var sameOn = Model.toggleOutputEnabled(sameOff, 1, true, mem, topExt.availableModes, cached)
+        compare([byName(sameOn, "HDMI-A-1").x, byName(sameOn, "HDMI-A-1").y], [0, 0])
+        compare([byName(sameOn, "eDP-1").x, byName(sameOn, "eDP-1").y], [2560, 180])
+        // 5. Mirror -> Extend restores the pre-mirror stacked layout.
+        var mirrored = Model.applyLayoutPreset(initial, "mirror", mem, {}, {})
+        var unmirrored = Model.applyLayoutPreset(mirrored, "extend", mem, {}, {})
+        compare([byName(unmirrored, "HDMI-A-1").x, byName(unmirrored, "HDMI-A-1").y], [0, 0])
+        compare([byName(unmirrored, "eDP-1").x, byName(unmirrored, "eDP-1").y], [320, 1440])
+        // 6. S1: First Apply disabling or mirroring (empty initial memory) still
+        // persists the pre-change placement so later re-enable restores stacked position.
+        var firstNb = {}
+        firstNb[byName(initial, "HDMI-A-1").fp] = Model.neighbourOf(byName(initial, "HDMI-A-1"), initial)
+        var firstExt = {}
+        firstExt[byName(initial, "HDMI-A-1").fp] = { x: 0, y: 0 }
+        firstExt[byName(initial, "eDP-1").fp] = { x: 320, y: 1440 }
+        var firstOffDraft = Model.toggleOutputEnabled(initial, 1, false, {}, topExt.availableModes, firstNb, firstExt)
+        var firstMem = Model.remember({}, firstOffDraft, "2026-11-29T10:03:00Z",
+                                      { savedNeighbours: firstNb, extendedPositions: firstExt })
+        var firstLiveOff = Model.planFromLive([
+            Object.assign({}, botLap, { x: 0, y: 0 }),
+            Object.assign({}, topExt, { disabled: true, x: 0, y: 0, width: 0, height: 0, refreshRate: 0 })
+        ], firstMem)
+        var firstBack = Model.toggleOutputEnabled(firstLiveOff, 1, true, firstMem, topExt.availableModes, {})
+        compare([byName(firstBack, "HDMI-A-1").x, byName(firstBack, "HDMI-A-1").y], [0, 0])
+        compare([byName(firstBack, "eDP-1").x, byName(firstBack, "eDP-1").y], [320, 1440])
+        // 7. S2: Same-draft A-B-C disable middle B -> re-enable B restores A-B-C (not A-C-B),
+        // while an intervening drag (cachedExtended === false) respects the user's edit.
+        var mA = monitor("eDP-1", "LG Display", "0x0753", "", 1920, 1080, 60, 0, 0, { physicalWidth: 310 })
+        var mB = monitor("HDMI-A-1", "BNQ", "BenQ GW2790Q", "ET97T00426087", 1920, 1080, 60, 1920, 0)
+        var mC = monitor("DP-3", "DEL", "U2723QE", "ABC123", 1920, 1080, 60, 3840, 0)
+        var row3 = Model.derive([mA, mB, mC], {}, {})
+        var ext3 = {}
+        var nb3 = {}
+        for (var idx3 = 0; idx3 < row3.length; idx3++) {
+            ext3[row3[idx3].fp] = { x: row3[idx3].x, y: row3[idx3].y }
+            nb3[row3[idx3].fp] = Model.neighbourOf(row3[idx3], row3)
+        }
+        var row3OffB = Model.toggleOutputEnabled(row3, 1, false, {}, mB.availableModes, nb3, ext3)
+        compare([byName(row3OffB, "eDP-1").x, byName(row3OffB, "DP-3").x], [0, 1920])
+        var row3BackB = Model.toggleOutputEnabled(row3OffB, 1, true, {}, mB.availableModes, nb3, ext3)
+        compare([byName(row3BackB, "eDP-1").x, byName(row3BackB, "HDMI-A-1").x, byName(row3BackB, "DP-3").x], [0, 1920, 3840])
+        // Intervening drag moves DP-3 below eDP-1; cachedExtended=false respects that drag.
+        var draggedC = row3OffB.map(function(o) { return Object.assign({}, o, { mode: Object.assign({}, o.mode) }) })
+        byName(draggedC, "DP-3").x = 0
+        byName(draggedC, "DP-3").y = 1080
+        var afterDragBackB = Model.toggleOutputEnabled(draggedC, 1, true, {}, mB.availableModes, nb3, false)
+        compare([byName(afterDragBackB, "DP-3").x, byName(afterDragBackB, "DP-3").y], [0, 1080])
+        compare([byName(afterDragBackB, "HDMI-A-1").x, byName(afterDragBackB, "HDMI-A-1").y], [1920, 0])
+        // 8. S3: Vertical A/B/C stack enumerated A, C, B restores A/B/C on Mirror -> Extend
+        // (both with group restore AND with anchor-only multi-hop fallback).
+        var sA = monitor("eDP-1", "LG Display", "0x0753", "", 1920, 1080, 60, 0, 0, { physicalWidth: 310 })
+        var sC = monitor("DP-3", "DEL", "U2723QE", "ABC123", 1920, 1080, 60, 0, 2160)
+        var sB = monitor("HDMI-A-1", "BNQ", "BenQ GW2790Q", "ET97T00426087", 1920, 1080, 60, 0, 1080)
+        var stack = Model.derive([sA, sC, sB], {}, {})
+        var stackMem = Model.remember({}, stack, "2026-11-29T10:04:00Z")
+        var stackMir = Model.applyLayoutPreset(stack, "mirror", stackMem, {}, {})
+        var stackMirMem = Model.remember(stackMem, stackMir, "2026-11-29T10:05:00Z")
+        var stackExt = Model.applyLayoutPreset(stackMir, "extend", stackMirMem, {}, {})
+        compare([byName(stackExt, "eDP-1").y, byName(stackExt, "HDMI-A-1").y, byName(stackExt, "DP-3").y], [0, 1080, 2160])
+        // Even without extendedOutputs (anchor-only legacy memory), fixpoint resolution restores A/B/C.
+        var anchorOnlyMem = Model.copyMemory(stackMirMem)
+        for (var lk in anchorOnlyMem.layouts) delete anchorOnlyMem.layouts[lk].extendedOutputs
+        var stackExtAnchor = Model.applyLayoutPreset(stackMir, "extend", anchorOnlyMem, {}, {})
+        compare([byName(stackExtAnchor, "eDP-1").y, byName(stackExtAnchor, "HDMI-A-1").y, byName(stackExtAnchor, "DP-3").y], [0, 1080, 2160])
+        // 9. S11: Dispatch timestamp `pollAt` prevents a slow co-batched DDC read (>250ms)
+        // from skipping the next 2s SCDC tick.
+        var scdcW = scdcWatching().state
+        var slowBatch = Model.ddcTransition(scdcW, scdc("locked"), { fp: "fp", now: 20500, pollAt: 20000 }).state
+        compare(slowBatch.lastPollAt, 20000)
+        compare(Model.ddcDue({ fp: slowBatch }, { fp: true }, 22000), ["fp"])
+
+        // 10. S2 post-Apply: A-B-C -> disable B -> drag C below A -> Apply -> reload live -> re-enable B
+        // keeps C below A instead of jumping back into the old A-B-C horizontal row.
+        var r2A = monitor("eDP-1", "LG Display", "0x0753", "", 1920, 1080, 60, 0, 0, { physicalWidth: 310 })
+        var r2B = monitor("HDMI-A-1", "BNQ", "BenQ GW2790Q", "ET97T00426087", 1920, 1080, 60, 1920, 0)
+        var r2C = monitor("DP-3", "DEL", "U2723QE", "ABC123", 1920, 1080, 60, 3840, 0)
+        var r2Initial = Model.derive([r2A, r2B, r2C], {}, {})
+        var r2Mem = Model.remember({}, r2Initial, "2026-11-29T11:00:00Z")
+        var r2OffB = Model.toggleOutputEnabled(r2Initial, 1, false, r2Mem, r2B.availableModes, {})
+        byName(r2OffB, "DP-3").x = 0
+        byName(r2OffB, "DP-3").y = 1080
+        var r2SolvedDrag = Model.solve(r2OffB)
+        // Both with explicit layoutEdited=true AND without it (axis/order delta), Apply drops stale A-B-C group.
+        var r2MemFlag = Model.remember(r2Mem, r2SolvedDrag, "2026-11-29T11:01:00Z", { layoutEdited: true })
+        var r2MemAuto = Model.remember(r2Mem, r2SolvedDrag, "2026-11-29T11:01:00Z")
+        var r2BDisabled = Object.assign({}, r2B, { disabled: true, width: 0, height: 0, refreshRate: 0, x: 0, y: 0 })
+        var r2CBelow = Object.assign({}, r2C, { x: 0, y: 1080 })
+        var r2ReloadFlag = Model.planFromLive([r2A, r2BDisabled, r2CBelow], r2MemFlag)
+        var r2ReenableFlag = Model.toggleOutputEnabled(r2ReloadFlag, 1, true, r2MemFlag, r2B.availableModes, {})
+        compare([byName(r2ReenableFlag, "DP-3").x, byName(r2ReenableFlag, "DP-3").y], [0, 1080])
+        var r2ReloadAuto = Model.planFromLive([r2A, r2BDisabled, r2CBelow], r2MemAuto)
+        var r2ReenableAuto = Model.toggleOutputEnabled(r2ReloadAuto, 1, true, r2MemAuto, r2B.availableModes, {})
+        compare([byName(r2ReenableAuto, "DP-3").x, byName(r2ReenableAuto, "DP-3").y], [0, 1080])
+        // Extend after C was dragged into B's old slot: C stays where the user put it.
+        var r2OffSlot = Model.toggleOutputEnabled(r2Initial, 1, false, r2Mem, r2B.availableModes, {})
+        byName(r2OffSlot, "DP-3").x = 1920
+        byName(r2OffSlot, "DP-3").y = 300
+        var r2MemSlot = Model.remember(r2Mem, Model.solve(r2OffSlot), "2026-11-29T11:02:00Z", { layoutEdited: true })
+        var r2CSlot = Object.assign({}, r2C, { x: 1920, y: 300 })
+        var r2ReloadSlot = Model.planFromLive([r2A, r2BDisabled, r2CSlot], r2MemSlot)
+        var r2ExtendSlot = Model.applyLayoutPreset(r2ReloadSlot, "extend", r2MemSlot,
+                                                   { "HDMI-A-1": r2B.availableModes }, {})
+        compare([byName(r2ExtendSlot, "DP-3").x - byName(r2ExtendSlot, "eDP-1").x,
+                 byName(r2ExtendSlot, "DP-3").y - byName(r2ExtendSlot, "eDP-1").y], [1920, 300])
+        verify(byName(r2ExtendSlot, "HDMI-A-1").enabled)
+
+        // 11. S3 reverse neighbour link: horizontal A-B-C where B & C name each other and only A names B.
+        var revMem = Model.copyMemory(r2Mem)
+        for (var rlk in revMem.layouts) delete revMem.layouts[rlk].extendedOutputs
+        var fpA = byName(r2Initial, "eDP-1").fp
+        var fpB = byName(r2Initial, "HDMI-A-1").fp
+        var fpC = byName(r2Initial, "DP-3").fp
+        revMem.monitors[fpA].lastNeighbour = { fp: fpB, edge: "left", offset: 0 }
+        revMem.monitors[fpB].lastNeighbour = { fp: fpC, edge: "left", offset: 0 }
+        revMem.monitors[fpC].lastNeighbour = { fp: fpB, edge: "right", offset: 0 }
+        var revMir = Model.applyLayoutPreset(r2Initial, "mirror", revMem, {}, {})
+        var revExt = Model.applyLayoutPreset(revMir, "extend", revMem, {}, {})
+        compare([byName(revExt, "eDP-1").x, byName(revExt, "HDMI-A-1").x, byName(revExt, "DP-3").x], [0, 1920, 3840])
+        compare([byName(revExt, "eDP-1").y, byName(revExt, "HDMI-A-1").y, byName(revExt, "DP-3").y], [0, 0, 0])
+
+        // 12. S14: Disable -> Mirror -> Extend restores saved scale, transform, and vrr together with mode.
+        var s14Ext = monitor("HDMI-A-1", "BNQ", "BenQ GW2790Q", "ET97T00426087", 2560, 1440, 100, 0, 0, {
+            scale: 1.25, transform: 1, vrr: true
+        })
+        var s14Lap = monitor("eDP-1", "LG Display", "0x0753", "", 1920, 1080, 60, 1152, 0, { physicalWidth: 310 })
+        var s14Init = Model.derive([s14Lap, s14Ext], {}, {})
+        byName(s14Init, "HDMI-A-1").vrr = 2
+        var s14Mem = Model.remember({}, s14Init, "2026-11-29T11:10:00Z")
+        var s14OffRaw = Object.assign({}, s14Ext, {
+            disabled: true, width: 0, height: 0, refreshRate: 0, scale: 1, transform: 0, vrr: false, x: 0, y: 0
+        })
+        var s14Live = Model.planFromLive([s14Lap, s14OffRaw], s14Mem)
+        var s14Modes = { "HDMI-A-1": s14Ext.availableModes, "eDP-1": s14Lap.availableModes }
+        var s14Mirror = Model.applyLayoutPreset(s14Live, "mirror", s14Mem, s14Modes, {})
+        compare(byName(s14Mirror, "HDMI-A-1").scale, 1.25)
+        compare(byName(s14Mirror, "HDMI-A-1").transform, 1)
+        compare(byName(s14Mirror, "HDMI-A-1").vrr, 2)
+        var s14Extend = Model.applyLayoutPreset(s14Mirror, "extend", s14Mem, s14Modes, {})
+        compare(byName(s14Extend, "HDMI-A-1").scale, 1.25)
+        compare(byName(s14Extend, "HDMI-A-1").transform, 1)
+        compare(byName(s14Extend, "HDMI-A-1").vrr, 2)
+        // Hyprland can keep a nonzero mode on a disabled output: the saved
+        // settings still win when it is switched back on.
+        var s14Kept = Object.assign({}, s14OffRaw, { width: 1920, height: 1080, refreshRate: 60 })
+        var s14KeptLive = Model.planFromLive([s14Lap, s14Kept], s14Mem)
+        var s14On = Model.toggleOutputEnabled(s14KeptLive, 1, true, s14Mem, s14Ext.availableModes, {})
+        compare([byName(s14On, "HDMI-A-1").mode.w, byName(s14On, "HDMI-A-1").mode.hz], [2560, 100])
+        compare(byName(s14On, "HDMI-A-1").scale, 1.25)
+        compare(byName(s14On, "HDMI-A-1").transform, 1)
+        // A disabled output reads back as SDR; saved HDR comes back with it.
+        var hdrMem = Model.copyMemory(s14Mem)
+        hdrMem.monitors[byName(s14Init, "HDMI-A-1").fp].hdr = true
+        var hdrLive = Model.planFromLive([s14Lap, s14Kept], hdrMem)
+        verify(Model.toggleOutputEnabled(hdrLive, 1, true, hdrMem, s14Ext.availableModes, {})[1].hdr)
+        verify(byName(Model.applyLayoutPreset(hdrLive, "extend", hdrMem, s14Modes, {}), "HDMI-A-1").hdr)
+
+        // Re-enabling into a spot other displays now hold leaves the displays
+        // that are on where they are. C sits left of B and touches only B, so
+        // a left-to-right repack would pull C up against A.
+        var qA = monitor("eDP-1", "LG Display", "0x0753", "", 1920, 1080, 60, 0, 0, { physicalWidth: 310 })
+        var qB = monitor("HDMI-A-1", "BNQ", "BenQ GW2790Q", "ET97T00426087", 1920, 420, 60, 1920, 0)
+        var qC = monitor("DP-3", "DEL", "U2723QE", "ABC123", 1920, 1080, 60, 1920, 420)
+        var qD = monitor("DP-4", "DEL", "U2723QE", "XYZ789", 1920, 1080, 60, 0, 1080)
+        var qInit = Model.derive([qA, qB, qC, qD], {}, {})
+        var qMem = Model.remember({}, qInit, "2026-11-29T12:00:00Z")
+        var qMovedB = Object.assign({}, qB, { x: 1000, y: 1080 })
+        var qMovedC = Object.assign({}, qC, { x: 0, y: 1500 })
+        var qOffD = Object.assign({}, qD, { disabled: true, width: 0, height: 0, refreshRate: 0, x: 0, y: 0 })
+        var qMem2 = Model.remember(qMem, Model.planFromLive([qA, qMovedB, qMovedC, qOffD], qMem),
+                                   "2026-11-29T12:01:00Z", { layoutEdited: true })
+        var qLive = Model.planFromLive([qA, qMovedB, qMovedC, qOffD], qMem2)
+        var qOn = Model.toggleOutputEnabled(qLive, 3, true, qMem2, qD.availableModes, {})
+        var ax = byName(qOn, "eDP-1").x, ay = byName(qOn, "eDP-1").y
+        compare([byName(qOn, "HDMI-A-1").x - ax, byName(qOn, "HDMI-A-1").y - ay], [1000, 1080])
+        compare([byName(qOn, "DP-3").x - ax, byName(qOn, "DP-3").y - ay], [0, 1500])
+        verify(byName(qOn, "DP-4").enabled)
+    }
+
     function test_numeric_mirror_id_resolves_to_connector_name() {
         var m0 = laptop(); m0.id = 0
         var m1 = benq(); m1.id = 1; m1.mirrorOf = "0"
@@ -1302,7 +1522,7 @@ TestCase {
         var w = feed(one.state, [scdc("locked")], one.t, "0x11")
         compare([w.state.state, w.state.mode, w.state.pauseMode], ["WATCHING", "scdc", "mirror"])
         compare(w.learns.length, 0)
-        compare(Model.ddcPollInterval({ fp: w.state }, 0), 5000)
+        compare(Model.ddcPollInterval({ fp: w.state }, 0), 2000)
         compare(Model.ddcReadArgs([{ fp: "fp", name: "HDMI-A-1", mode: "scdc" }], { fp: w.state }), ["HDMI-A-1@scdc"])
         compare(Model.ddcStatusText(w.state, true), "Active · HDMI signal lock")
         // Two unlocked reads are not enough; a lock resets the evidence.
@@ -1311,9 +1531,9 @@ TestCase {
         // Busy is neutral; an unreadable answer breaks the streak.
         var broken = feed(w.state, [scdc("unlocked"), scdc("unlocked"), amb(), scdc("unlocked")], w.t, "")
         compare(broken.state.state, "WATCHING")
-        var p = feed(w.state, [scdc("unlocked"), busy(), scdc("unlocked"), scdc("unlocked")], w.t, "", true, 5000)
+        var p = feed(w.state, [scdc("unlocked"), busy(), scdc("unlocked"), scdc("unlocked")], w.t, "", true, 2000)
         compare([p.state.state, p.state.pauseMode, p.state.pausedReason], ["PAUSED", "mirror", "unlocked"])
-        compare(Model.ddcPollInterval({ fp: p.state }, 0), 3000)
+        compare(Model.ddcPollInterval({ fp: p.state }, 0), 2000)
         compare(Model.ddcStatusText(p.state, true), "Paused · switched away or powered off")
 
         var mons = [laptop(), benq()]
@@ -1421,7 +1641,7 @@ TestCase {
         // treated as parked because of how it is watched.
         compare(Model.ddcPauseModes(states), {})
         compare(Model.ddcStatusText(states.fp, true), "Snoozed until HDMI lock returns")
-        compare(Model.ddcPollInterval(states, 0), 5000)
+        compare(Model.ddcPollInterval(states, 0), 2000)
         var snoozed = feed(states.fp, [scdc("unlocked"), scdc("absent"), scdc("unlocked"), scdc("absent")], 61000, "")
         compare(snoozed.state.state, "SNOOZED")
         var reprobed = Model.ddcReprobe({ s: snoozed.state }, 90000)

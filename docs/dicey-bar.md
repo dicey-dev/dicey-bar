@@ -34,8 +34,10 @@ the live plugin safely.
 - Panels switching within one section morph their card from the last one
   (`notePopoutCard` / `popoutCardFor`).
 
-The tray-section drawer and the card morph rely on the Omarchy 4.5 tray and
-panels; on Omarchy 4.0.6 the tray and panels keep their older behavior.
+The tray-section drawer, card morph, and `ShellIpc`-backed Displays panel
+(`omarchy.monitor`) require **Omarchy 4.5.0+** (Qt 6.12 / Quickshell 0.3.2);
+earlier releases such as 4.0.6 do not export `ShellIpc` and are not supported
+by `v0.2.0+`.
 
 ## Displays panel
 
@@ -62,9 +64,10 @@ omarchy bar use dicey.bar
 omarchy restart shell
 ```
 
-To return to the packaged bar:
+To return to the packaged bar (wake any input-paused external monitors first and confirm they are back):
 
 ```bash
+omarchy-shell omarchy.monitor wakeDisplays
 omarchy bar use omarchy.bar
 omarchy restart shell
 ```

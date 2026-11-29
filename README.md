@@ -167,7 +167,7 @@ multi-monitor manager (and deduplicates `dicey.displays` if both IDs appear in
     kept lit as a live-only mirror of another active display, so it drops out
     of the layout and pointer bounds but keeps its HDMI link, and the first
     lock (you switch back or power it on) restores the saved layout within
-    about 3 s. It can never get stuck dark. Without `ddcutil` installed, if an
+    about 2 s. It can never get stuck dark. Without `ddcutil` installed, if an
     HDMI display is powered off or on another input at startup and stops
     answering SCDC, **Re-probe** (or replugging it) may be needed once you
     switch it back if discovery has already stopped.
@@ -209,18 +209,21 @@ writes its rules into a marked block in `~/.config/hypr/monitors.lua` so they
 also apply at login, keeping a one-time backup at
 `monitors.lua.dicey-bar-backup`. Use one monitor manager at a time: remove
 other plugins that write `monitors.lua` (such as `im0001gt.screens`) before
-using this panel. The panel takes over their block and keeps its other
-settings.
+using this panel; Dicey Bar refuses to overwrite another manager's block until
+you remove it.
 
 ## Requirements and updates
 
-Tested on **Omarchy 4.0.6 and 4.5.0 / Quattro, Qt 6.12 and Quickshell 0.3.2**. Use an
+Requires **Omarchy 4.5.0+ / Quattro, Qt 6.12 and Quickshell 0.3.2** (`ShellIpc`
+for the `omarchy.monitor` Displays panel). Use an
 Omarchy installation with its matching shell imports, Bash, Git and
 `jq`. Configured widgets use Omarchy's normal helper commands; keyboard-layout
 descriptions additionally use `xkbcli` (`libxkbcommon`), recording status uses
 `pgrep` (`procps-ng`), and optional dictation uses Omarchy's Voxtype integration.
-The Displays panel uses `python3` and, for DDC/CI auto-pause and DDC brightness,
-`ddcutil` (HDMI SCDC auto-pause needs only access to `/dev/i2c-*`, as for DDC).
+The Displays panel uses `python3` (standard library only, no pip packages);
+standalone HDMI SCDC auto-pause needs only access to `/dev/i2c-*`, while DDC/CI
+(including HDMI HDCP-assisted power-off detection) and DDC brightness also use
+`ddcutil`.
 Only enable helpers you have installed. User-configured custom modules execute
 their configured shell commands with your permissions. No installer/build,
 privileged helper, external service, download or remote build is required.
@@ -239,20 +242,34 @@ rollback limitations, migration from copied installs, and submission details.
 
 ```bash
 omarchy bar use dicey.bar
-# Return to the built-in bar:
+# Wake any input-paused monitors and confirm they are active before switching back:
+omarchy-shell omarchy.monitor wakeDisplays
+# Verify paused monitors have unparked/re-enabled, then return to the built-in bar:
 omarchy bar use omarchy.bar
 ```
 
 ## Removal
 
-Switch to the built-in bar, then remove the plugin:
+Wake any paused monitors, verify they have restored, switch to the built-in
+bar, and then remove the plugin:
 
 ```bash
+omarchy-shell omarchy.monitor wakeDisplays
+# Confirm monitors are active before unloading dicey.bar:
 omarchy bar use omarchy.bar
 omarchy plugin remove dicey.bar
 ```
 
-Do not delete shared shell configuration or other plugins.
+Do not delete shared shell configuration or other plugins. Removing the plugin
+leaves saved Displays panel state on disk: `~/.local/state/dicey-bar/`
+(`displays.json`, `ddc.json`), the `-- BEGIN dicey.bar displays` block in
+`~/.config/hypr/monitors.lua`, and the one-time backup
+`~/.config/hypr/monitors.lua.dicey-bar-backup`. Clicking **Forget** for each
+monitor before removal removes the managed block from `monitors.lua` and clears
+saved profiles, but does **not** delete `monitors.lua.dicey-bar-backup` or the
+`~/.local/state/dicey-bar/` directory. You can remove `~/.local/state/dicey-bar/`
+manually; only copy `monitors.lua.dicey-bar-backup` back over `monitors.lua` if
+you have not made later manual edits to `monitors.lua` that you want to keep.
 
 ## Development
 
@@ -265,10 +282,12 @@ scripts/dev.py start
 # Ctrl+C stops watching and restores the previously active bar.
 ```
 
-Python is a **development tool**, not a runtime dependency. Its standard library
-orchestrates a real offscreen Qt test. `python3` is resolved through `PATH`; no
-pip packages are needed. Development runs as `dicey.bar.dev`, without modifying
-the installed `dicey.bar` files. No background watcher is installed.
+`python3` (standard library only, no pip packages) runs both the Displays panel
+runtime helper (`displays/display_ctl.py`) and the development/test tooling.
+Development runs as `dicey.bar.dev` with isolated state in
+`~/.local/state/dicey-bar-dev/` (seeded from production state on start without
+modifying installed `dicey.bar` files or `~/.config/hypr/monitors.lua`). No
+background watcher is installed.
 See [Development](docs/development.md) for setup, recovery, and production updates.
 
 ## Documentation and release status

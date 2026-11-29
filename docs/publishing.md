@@ -3,7 +3,7 @@
 ## Versioning
 
 `manifest.json` is the single version source of truth. Dicey Bar is alpha
-software and uses `0.x.y` versions, currently **0.1.1**. Use minor increments for
+software and uses `0.x.y` versions, currently **0.2.0**. Use minor increments for
 alpha feature/API changes and patch increments for fixes; 1.0 requires an
 explicit stability decision, so `scripts/version.py major` refuses a 0.x
 version unless `--stable` is also passed (`--stable` is rejected for any other
@@ -94,8 +94,9 @@ and its [shell reference](https://github.com/omacom/omarchy/blob/quattro/docs/om
   temporary HOME with local Git and **stubbed desktop IPC**. It is not a VM test.
 - Native `.dev` testing covers activation, edits, invalid-update rejection,
   restoration/removal and production-file preservation. Offscreen Qt tests
-  cover monitor-style hide/show remapping. The supported hosts are Omarchy 4.0.6
-  and 4.5.0, Qt 6.12, Quickshell 0.3.2; untested versions are not claimed
+  cover monitor-style hide/show remapping. The supported host is **Omarchy 4.5.0+**
+  (Qt 6.12, Quickshell 0.3.2; `ShellIpc` in `displays/DisplaysWidget.qml` requires
+  4.5.0+ and does not load on 4.0.6); untested versions are not claimed
   compatible. On 4.5.0, validation, tests, the install check and native `.dev`
   activation/restore were re-run, with the live bar rendering without errors.
 
@@ -116,7 +117,12 @@ means certification, and the marketplace maintainer still decides approval.
   Keeps `omarchy.clonedFrom: omarchy.bar` on purpose for clone routing and
   stock-bar restore (see Guide compliance).
 
-Open the [submission form](https://github.com/omacom/omarchy-plugin-marketplace/issues/new?template=submit-plugin.yml).
+- **Initial listing:** open the [submission form](https://github.com/omacom/omarchy-plugin-marketplace/issues/new?template=submit-plugin.yml).
+- **Re-verifying an already-listed plugin after upstream changes:** open the
+  [verification form](https://github.com/omacom/omarchy-plugin-marketplace/issues/new?template=verify-plugin.yml),
+  choose **Verify and publish a newer upstream commit**, and supply the full
+  40-character target commit SHA on `main`.
+
 The owner confirms permission/ownership and all submission checklist statements.
 This repository does not submit the form automatically. Review capability
 disclosures from the static security baseline with the marketplace maintainer;

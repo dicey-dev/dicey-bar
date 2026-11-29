@@ -167,45 +167,68 @@ class LuaTest(unittest.TestCase):
 
 
 class MonitorsLuaTest(unittest.TestCase):
-    def test_takes_over_the_foreign_block_and_keeps_its_other_settings(self):
-        text = ctl.splice_block(FOREIGN, [output(), output(**LAPTOP)])
-        self.assertNotIn("im0001gt.screens", text)
-        self.assertIn(ctl.TAKEOVER_HEADER, text)
-        self.assertNotIn("PROBE-1", text)
-        self.assertIn('hl.env("GDK_SCALE"', text)
-        # Carried non-monitor config is hoisted OUTSIDE our managed block so
-        # later rewrites can never drop or corrupt it.
-        before_block = text[:text.index(ctl.BEGIN)]
-        block = text[text.index(ctl.BEGIN):text.index(ctl.END)]
-        self.assertIn("hl.config({ misc = { vrr = 0 }, render = { cm_auto_hdr = 0 } })", before_block)
-        self.assertNotIn("hl.config(", block)
-        self.assertIn('output = "eDP-1", disabled = false, mode = "1920x1080@60.02", position = "313x1440"', block)
+    def test_refuses_to_silently_overwrite_foreign_manager_block(self):
+        with self.assertRaisesRegex(ValueError, "im0001gt.screens"):
+            ctl.splice_block(FOREIGN, [output(), output(**LAPTOP)])
+        with tempfile.TemporaryDirectory() as tmp:
+            lua = Path(tmp) / "monitors.lua"
+            lua.write_text(FOREIGN, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "im0001gt.screens"):
+                ctl.write_monitors_lua([output(), output(**LAPTOP)], lua)
+            # Foreign file stays completely untouched on disk.
+            self.assertEqual(lua.read_text(encoding="utf-8"), FOREIGN)
 
-    def test_multiline_foreign_takeover_and_double_splice_stay_valid_lua(self):
-        multiline_foreign = """-- Managed by im0001gt.screens
--- BEGIN im0001gt.screens
-hl.monitor({
+    def test_own_managed_block_hoists_legacy_non_monitor_lines_and_stays_valid_lua(self):
+        legacy_own = f"""-- Header
+{ctl.BEGIN}
+hl.monitor({{
     output = "DP-1",
     mode = "1920x1080@60",
     position = "0x0",
-})
-hl.config({
-    misc = { vrr = 0 },
-    render = { cm_auto_hdr = 0 },
-})
-hl.workspace_rule({ workspace = 1, monitor = "DP-1" })
-hl.env("TEST_FLAG", "foo --bar hl.monitor({})")
--- END im0001gt.screens
+}})
+hl.config({{
+    misc = {{ vrr = 0 }},
+    render = {{ cm_auto_hdr = 0 }},
+}})
+hl.workspace_rule({{ workspace = 1, monitor = "DP-1" }})
+hl.env("TEST_FLAG", "foo --bar hl.monitor({{}})")
+{ctl.END}
 """
-        first = ctl.splice_block(multiline_foreign, [output()])
+        first = ctl.splice_block(legacy_own, [output()])
         second = ctl.splice_block(first, [output(x=1920)])
         self.assertNotIn('output = "DP-1"', second)
         self.assertIn("hl.config({", second)
         self.assertIn("render = { cm_auto_hdr = 0 }", second)
         self.assertIn("hl.workspace_rule(", second)
         self.assertIn('hl.env("TEST_FLAG", "foo --bar hl.monitor({})")', second)
-        self.assertIn('position = "1920x0"', second)
-        ctl.validate_lua_syntax(second)
+        before_block = second[:second.index(ctl.BEGIN)]
+        block = second[second.index(ctl.BEGIN):second.index(ctl.END)]
+        self.assertIn("hl.config({", before_block)
+        self.assertNotIn("hl.config(", block)
+
+    def test_dev_mode_never_honors_production_monitors_lua_override_and_rejects_symlink_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"XDG_STATE_HOME": tmp, "DICEY_DISPLAYS_MONITORS_LUA": str(Path(tmp) / "prod-monitors.lua")}
+            with mock.patch.dict(os.environ, env), mock.patch.object(ctl, "IS_DEV", True):
+                self.assertEqual(ctl.monitors_lua_path(), Path(tmp) / "dicey-bar-dev" / "monitors.lua")
+                victim = Path(tmp) / "victim"
+                victim.mkdir(mode=0o700)
+                (Path(tmp) / "dicey-bar-dev").symlink_to(victim)
+                with self.assertRaisesRegex(ValueError, "non-private state directory"):
+                    ctl._ensure_private_dir(ctl.state_dir())
+
+    def test_persist_restores_monitors_lua_if_memory_write_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lua = Path(tmp) / "monitors.lua"
+            lua.write_text("-- original\n", encoding="utf-8")
+            state = Path(tmp) / "state"
+            (state / "dicey-bar").mkdir(parents=True, mode=0o700)
+            (state / "dicey-bar" / "displays.json").symlink_to(Path(tmp) / "target.json")
+            env = {"XDG_STATE_HOME": str(state), "DICEY_DISPLAYS_MONITORS_LUA": str(lua)}
+            with mock.patch.dict(os.environ, env):
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    ctl.persist({"plan": [output()], "memory": {"version": 1, "monitors": {}, "layouts": {}}})
+            self.assertEqual(lua.read_text(encoding="utf-8"), "-- original\n")
 
     def test_stray_begin_marker_does_not_swallow_user_lines(self):
         with_stray = (
@@ -219,12 +242,14 @@ hl.env("TEST_FLAG", "foo --bar hl.monitor({})")
         self.assertIn('hl.env("KEEP_ME", "1")', updated)
 
     def test_rewrites_its_own_block_in_place(self):
-        first = ctl.splice_block(FOREIGN, [output()])
+        base = '-- user header\nhl.config({ misc = { vrr = 0 } })\n'
+        first = ctl.splice_block(base, [output()])
         second = ctl.splice_block(first + "\n-- user line\n", [output(x=1920)])
         self.assertEqual(second.count(ctl.BEGIN), 1)
         self.assertIn('position = "1920x0"', second)
         self.assertIn("-- user line", second)
         self.assertEqual(second.count("hl.config("), 1)
+        ctl.validate_lua_syntax(second)
 
     def test_appends_to_a_file_without_a_block(self):
         text = ctl.splice_block('hl.monitor({ output = "", mode = "preferred" })\n', [output()])
@@ -235,15 +260,16 @@ hl.env("TEST_FLAG", "foo --bar hl.monitor({})")
         self.assertIn('output = "eDP-1", disabled = false', text)
 
     def test_write_backs_up_once_and_skips_unchanged_files(self):
+        initial = '-- user monitors.lua\nhl.env("GDK_SCALE", "1")\n'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "monitors.lua"
-            path.write_text(FOREIGN)
+            path.write_text(initial)
             self.assertTrue(ctl.write_monitors_lua([output()], path))
             backup = path.with_name("monitors.lua.dicey-bar-backup")
-            self.assertEqual(backup.read_text(), FOREIGN)
+            self.assertEqual(backup.read_text(), initial)
             self.assertFalse(ctl.write_monitors_lua([output()], path))
             self.assertTrue(ctl.write_monitors_lua([output(x=5)], path))
-            self.assertEqual(backup.read_text(), FOREIGN)
+            self.assertEqual(backup.read_text(), initial)
 
     def test_refuses_to_write_through_a_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -354,6 +380,7 @@ class DdcReadTest(_DdcReadBase):
         with mock.patch.object(ctl.subprocess, "run", return_value=completed("VCP 60 SNC x11\n")) as run, \
                 mock.patch.object(ctl, "ddc_buses") as detect:
             result = ctl.ddc_read(["HDMI-A-1"], detect=["HDMI-A-1"])
+        self.assertIsInstance(result.pop("dpmsAtMs"), int)
         self.assertEqual(result, {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": {"eDP-1": True},
                                   "readings": {"HDMI-A-1": {"status": "ok", "code": "0x11"}}, "suspendMs": 0})
         self.assertEqual(run.call_args[0][0],
@@ -859,6 +886,7 @@ class ScdcTest(_DdcReadBase):
         with fake.patch(), mock.patch.object(ctl, "live_dpms_snapshot", return_value=live), \
                 mock.patch.object(ctl.subprocess, "run") as run, mock.patch.object(ctl, "ddc_buses") as detect:
             idle = ctl.ddc_read(["HDMI-A-1@scdc", "DP-2", "DP-5"], detect=["HDMI-A-1", "DP-2", "DP-5"])
+        self.assertIsInstance(idle.pop("dpmsAtMs"), int)
         self.assertEqual(idle, {"ok": True, "dpmsKnown": True, "globalIdle": True,
                                 "dpms": {"eDP-1": False, "HDMI-A-1": False},
                                 "readings": {}, "suspendMs": 0})
@@ -920,6 +948,9 @@ class ScdcTest(_DdcReadBase):
             probe = ctl.ddc_read([])
             live[1]["dpmsStatus"] = True
             woke = ctl.ddc_read([])
+        # Stamped after the snapshot, so a slower read finishing later can't
+        # replace a newer power state.
+        self.assertLessEqual(probe.pop("dpmsAtMs"), woke["dpmsAtMs"])
         self.assertEqual(probe, {"ok": True, "dpmsKnown": True, "globalIdle": False,
                                  "dpms": {"eDP-1": True, "HDMI-A-1": False}, "readings": {}, "suspendMs": 0})
         self.assertEqual(woke["dpms"], {"eDP-1": True, "HDMI-A-1": True})
@@ -966,9 +997,9 @@ class ScdcTest(_DdcReadBase):
         real_open, real_fstat = os.open, os.fstat
         nodes = set()
 
-        def fake_open(path, flags, *args):
-            if "i2c-" not in str(path):
-                return real_open(path, flags, *args)
+        def fake_open(path, flags, *args, **kwargs):
+            if kwargs.get("dir_fd") is not None or not Path(str(path)).name.startswith("i2c-"):
+                return real_open(path, flags, *args, **kwargs)
             fd = real_open(os.devnull, os.O_RDONLY)
             nodes.add(fd)
             return fd
@@ -1224,6 +1255,14 @@ class DdcMemoryTest(unittest.TestCase):
 
     def ddc_file(self):
         return self.state / "dicey-bar" / "ddc.json"
+
+    def test_state_files_with_invalid_utf8_load_as_empty(self):
+        folder = self.state / "dicey-bar"
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "displays.json").write_bytes(b'{"monitors": "\xff"}')
+        self.ddc_file().write_bytes(b"\xfe{}")
+        self.assertEqual(ctl.load_memory(), {})
+        self.assertEqual(ctl.load_ddc_memory(ctl.load_memory())["monitors"], {})
 
     def test_learn_writes_ddc_json_privately_and_atomically(self):
         result = ctl.ddc_learn("HDMI-A-1", self.FP, "0x11")
@@ -1494,6 +1533,90 @@ class PersistTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 1)
         self.assertFalse(json.loads(result.stdout)["ok"])
+
+    def test_splice_refuses_coexisting_foreign_and_own_block_while_remove_cleans_own(self):
+        # S7: even if our block already exists alongside a foreign manager block,
+        # splice_block refuses to write; remove_managed_block still removes only ours.
+        mixed = (
+            "-- BEGIN im0001gt.screens\n"
+            'hl.monitor({ output = "eDP-1", mode = "preferred" })\n'
+            "-- END im0001gt.screens\n\n"
+            "-- BEGIN dicey.bar displays\n"
+            'hl.monitor({ output = "HDMI-A-1", mode = "preferred" })\n'
+            "-- END dicey.bar displays\n"
+        )
+        with self.assertRaisesRegex(ValueError, "im0001gt.screens"):
+            ctl.splice_block(mixed, [output()])
+        cleaned = ctl.remove_managed_block(mixed)
+        self.assertIn("-- BEGIN im0001gt.screens", cleaned)
+        self.assertNotIn("-- BEGIN dicey.bar displays", cleaned)
+
+    def test_persist_rolls_back_both_memory_and_monitors_lua_if_ddc_forget_fails(self):
+        # S10: Forget writes monitors.lua + displays.json + ddc.json; if ddc.json
+        # fails (e.g. symlink), both displays.json and monitors.lua roll back.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_home = Path(tmp) / "state"
+            state_dir = state_home / "dicey-bar"
+            state_dir.mkdir(parents=True, mode=0o700)
+            lua = Path(tmp) / "hypr" / "monitors.lua"
+            lua.parent.mkdir(parents=True)
+            orig_lua = "-- BEGIN dicey.bar displays\nhl.monitor({ output = \"eDP-1\" })\n-- END dicey.bar displays\n"
+            lua.write_text(orig_lua)
+            orig_mem = '{"layouts": {}, "monitors": {"fp-keep": {}}, "version": 1}\n'
+            (state_dir / "displays.json").write_text(orig_mem)
+            victim = Path(tmp) / "victim.json"
+            victim.write_text("{}\n")
+            (state_dir / "ddc.json").symlink_to(victim)
+            env = {"XDG_STATE_HOME": str(state_home), "DICEY_DISPLAYS_MONITORS_LUA": str(lua)}
+            with mock.patch.dict(os.environ, env):
+                with self.assertRaises(ValueError):
+                    ctl.persist({
+                        "removeManagedBlock": True,
+                        "memory": {"version": 1, "monitors": {}, "layouts": {}},
+                        "forgetDdcFp": "fp-keep",
+                    })
+            self.assertEqual((state_dir / "displays.json").read_text(), orig_mem)
+            self.assertEqual(lua.read_text(), orig_lua)
+            self.assertEqual(victim.read_text(), "{}\n")
+
+    def test_symlinked_state_dir_returns_empty_on_read(self):
+        # S4: runtime reads never follow a symlinked state directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_home = Path(tmp) / "state"
+            state_home.mkdir(mode=0o700)
+            real = Path(tmp) / "real"
+            real.mkdir(mode=0o700)
+            (real / "displays.json").write_text('{"version":1,"monitors":{"x":{}},"layouts":{}}\n')
+            (real / "ddc.json").write_text('{"version":1,"migrated":true,"monitors":{"x":{"input":"0x11","connector":"HDMI-A-1"}}}\n')
+            (state_home / "dicey-bar").symlink_to(real)
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state_home)}):
+                self.assertEqual(ctl.load_memory(), {})
+                self.assertEqual(ctl._read_ddc_file(), ({}, False))
+
+    def test_per_bus_locks_allow_different_buses_while_serializing_same_bus_and_brightness(self):
+        # S11: a slow VCP read on bus 4 never stalls an SCDC read on bus 3, while
+        # same-bus reads, global detect, and external brightness LOCK_EX stay mutually exclusive.
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "runtime"
+            runtime.mkdir(mode=0o700)
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}):
+                bus4 = ctl._try_lock("4")
+                self.assertIsInstance(bus4, tuple)
+                try:
+                    # Different bus succeeds concurrently.
+                    bus3 = ctl._try_lock("3")
+                    self.assertIsInstance(bus3, tuple)
+                    ctl._unlock(bus3)
+                    # Same bus is busy.
+                    self.assertEqual(ctl._try_lock("4"), "busy")
+                    # Global exclusive lock (ddcutil detect / brightness) is busy.
+                    self.assertEqual(ctl._try_lock(), "busy")
+                finally:
+                    ctl._unlock(bus4)
+                # External brightness LOCK_EX blocks per-bus reads.
+                with open(runtime / "omarchy-brightness-display.lock", "w") as ext:
+                    ctl.fcntl.flock(ext, ctl.fcntl.LOCK_EX | ctl.fcntl.LOCK_NB)
+                    self.assertEqual(ctl._try_lock("3"), "busy")
 
 
 if __name__ == "__main__":
