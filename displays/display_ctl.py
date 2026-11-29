@@ -9,7 +9,7 @@ The panel and its hotplug service decide what each monitor should do
   revert                    stdin plan -> re-read connected monitors & safely roll back
   persist                   stdin {"plan": [...]?, "memory": {...}?, "removeManagedBlock": bool?,
                                    "forgetDdcFp": "<fp>"?}
-  ddc-read [--detect NAME]... NAME[:BUS][@scdc|@ddc|@ddc+hdcp]...
+  ddc-read [--detect NAME]... [--echo-check NAME]... NAME[:BUS][@scdc|@ddc|@ddc+hdcp]...
                             JSON: one read-only reading per connector, each
                             {"status": "ok"|"ambiguous"|"busy"|"no_tool", "code"?, "bus"?, "hdcp"?}
                             or, from HDMI SCDC, {"status": "ok", "signal": "scdc",
@@ -19,12 +19,15 @@ The panel and its hotplug service decide what each monitor should do
                             `@ddc`/`@ddc+hdcp` never touch SCDC (0x54); without a suffix
                             a sysfs-linked connector checks SCDC first, then VCP 0x60.
                             `ddcutil detect` only runs for connectors named by --detect.
+                            --echo-check NAME rejects a VCP 0x60 code that only
+                            echoes the last feature read (then `echo: true`).
   ddc-learn NAME FP CODE    JSON: remember CODE as FP's input on connector NAME (ddc.json)
   ddc-forget FP             JSON: drop FP's learned input from ddc.json
   nightlight on KELVIN|off  JSON: control hyprsunset temperature & notify bar
 
 The bar decides when a monitor is paused for an input switch (DisplayModel.js);
-this helper only ever reads VCP 0x60 (DDC/CI), the read-only HDMI SCDC
+this helper only ever reads VCP 0x60 (DDC/CI; brightness 0x10 and contrast
+0x12 too, to tell a monitor whose 0x60 only echoes), the read-only HDMI SCDC
 Sink_Version / Config_1 / Status_Flags_0 registers (I2C 0x54), or the read-only
 HDMI HDCP RX Bksv register (I2C 0x3A), and never writes to a monitor over I2C.
 
@@ -1315,6 +1318,59 @@ def read_vcp_input(bus) -> dict:
     return {"status": "ok", "code": code} if code else {"status": "ambiguous"}
 
 
+# Read-only features an echo check reads between two VCP 0x60 reads.
+ECHO_CHECK_FEATURES = ("10", "12")
+
+
+def _vcp_low_byte(bus, feature: str):
+    """The low byte of VCP `feature`'s current value from one `getvcp --brief`
+    (the caller holds the bus lock), or None."""
+    try:
+        result = subprocess.run(["ddcutil", "--bus", str(bus), "--skip-ddc-checks", "getvcp", feature, "--brief"],
+                                capture_output=True, text=True, timeout=DDC_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    if feature == "60":
+        code = parse_vcp_input(result.stdout)
+        return int(code, 16) if code else None
+    match = re.search(rf"VCP\s+{feature}\s+C\s+(\d+)\s+\d+", result.stdout or "", re.IGNORECASE)
+    return int(match.group(1)) & 0xFF if match else None
+
+
+def vcp_input_echoes(bus, code: str):
+    """Whether this monitor's VCP 0x60 only echoes the last value it answered
+    for any feature (an Acer XZ306C X reads back brightness 81 as 0x51 and
+    contrast 50 as 0x32), so its input code means nothing. `code` is the 0x60
+    answer just read. Under one bus lock it reads brightness (0x10), then 0x60,
+    then contrast (0x12), then 0x60: a real input stays put across reads a
+    fraction of a second apart, while an echo follows the feature read before
+    it. True on an echo, False when none was seen (or could not be checked),
+    None while the bus lock is held elsewhere."""
+    if not re.fullmatch(r"\d{1,6}", str(bus or "")):
+        return False
+    try:
+        last = int(str(code), 16)
+    except ValueError:
+        return False
+    fd = _try_lock(bus)
+    if not _locked(fd):
+        return None if fd == LOCK_BUSY else False
+    try:
+        for feature in ECHO_CHECK_FEATURES:
+            value = _vcp_low_byte(bus, feature)
+            after = _vcp_low_byte(bus, "60")
+            if value is None or after is None:
+                return False
+            if after == value and after != last:
+                return True
+            last = after
+        return False
+    finally:
+        _unlock(fd)
+
+
 def _open_i2c(bus, addr: int = SCDC_ADDR):
     """An fd on /dev/i2c-BUS addressed to `addr` (I2C_SLAVE, never force), or
     raises OSError. Never follows a symlink and only accepts a character device."""
@@ -1505,7 +1561,7 @@ def _dpms_view(live):
     return dpms, bool(enabled) and all(m.get("dpmsStatus", True) is False for m in enabled)
 
 
-def ddc_read(specs: list, *, detect=()) -> dict:
+def ddc_read(specs: list, *, detect=(), echo_check=()) -> dict:
     """Read-only readings, one per connector.
     - `NAME@scdc` (watched through HDMI SCDC) only reads SCDC (0x54), never
       ddcutil; a NACK there is `absent` (a TV that powers its SCDC down).
@@ -1526,6 +1582,12 @@ def ddc_read(specs: list, *, detect=()) -> dict:
     earlier detect gave, else, only for connectors named in `detect` (still
     probing), from one locked `ddcutil detect`. A bus that did not come from
     sysfs is reported back as `bus` so the caller can pass it as a hint.
+
+    For connectors named in `echo_check` (the bar is about to trust their input
+    code: probing, waiting to see this PC again, or confirming a switch), a VCP
+    0x60 code is checked against an echo (`vcp_input_echoes`). An echo never
+    reports a code: an HDMI connector reports its SCDC reading instead, tagged
+    `echo: true`, anything else `{"status": "ambiguous", "echo": true}`.
 
     Hyprland's live power state is checked first: while every enabled monitor
     is DPMS-off (`globalIdle`) no bus is touched at all, and an enabled monitor
@@ -1611,6 +1673,7 @@ def ddc_read(specs: list, *, detect=()) -> dict:
         return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "dpmsAtMs": dpms_at_ms,
                 "readings": readings, "suspendMs": suspend_after}
     may_detect = {str(n) for n in (detect or ())} & set(names)
+    echo_names = {str(n) for n in (echo_check or ())} & set(names)
     buses = {}
     reported = set()
     modes_by_name = {}
@@ -1651,7 +1714,13 @@ def ddc_read(specs: list, *, detect=()) -> dict:
                 if reading.get("status") == "ok" and modes_by_name.get(n) == "" and HDMI_RE.match(n) and buses[n] is not None:
                     if read_hdcp_present(buses[n])["status"] == "ok":
                         hdcp_seen.add(n)
-                if n in hdcp_seen and reading.get("status") == "ok":
+                if n in echo_names and reading.get("status") == "ok" and reading.get("code"):
+                    echoes = vcp_input_echoes(buses[n], reading["code"])
+                    if echoes is None:
+                        reading = {"status": "busy"}
+                    elif echoes:
+                        reading = _echo_reading(n, buses[n])
+                if n in hdcp_seen and reading.get("status") == "ok" and reading.get("code"):
                     reading = dict(reading, hdcp=True)
                 if n in reported:
                     reading = dict(reading, bus=buses[n])
@@ -1663,6 +1732,16 @@ def ddc_read(specs: list, *, detect=()) -> dict:
         readings = {}
     return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "dpmsAtMs": dpms_at_ms,
             "readings": readings, "suspendMs": suspend_after}
+
+
+def _echo_reading(name: str, bus) -> dict:
+    """What a connector whose VCP 0x60 echoes reports instead of a code: its
+    SCDC reading on HDMI (locked, unlocked or absent), else ambiguous."""
+    if HDMI_RE.match(name):
+        scdc = read_scdc_status(bus)
+        if scdc.get("status") == "ok":
+            return dict(scdc, echo=True)
+    return {"status": "ambiguous", "echo": True}
 
 
 def _valid_fp(fp) -> bool:
@@ -1863,19 +1942,19 @@ def persist(payload: dict) -> dict:
 
 
 def parse_ddc_read_args(args: list):
-    """ddc-read's arguments -> (specs, detect names)."""
-    specs, detect = [], []
+    """ddc-read's arguments -> (specs, detect names, echo-check names)."""
+    specs, detect, echo = [], [], []
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--detect":
+        if arg in ("--detect", "--echo-check"):
             if index + 1 < len(args):
-                detect.append(args[index + 1])
+                (detect if arg == "--detect" else echo).append(args[index + 1])
             index += 1
         else:
             specs.append(arg)
         index += 1
-    return specs, detect
+    return specs, detect, echo
 
 
 def read_stdin_json():
@@ -1900,8 +1979,8 @@ def main(argv: list) -> int:
                 raise ValueError("persist expects an object")
             result = persist(payload)
         elif command == "ddc-read":
-            specs, detect = parse_ddc_read_args(argv[1:])
-            result = ddc_read(specs, detect=detect)
+            specs, detect, echo = parse_ddc_read_args(argv[1:])
+            result = ddc_read(specs, detect=detect, echo_check=echo)
         elif command == "ddc-learn":
             if len(argv) < 4:
                 raise ValueError("ddc-learn expects monitor name, fingerprint, and VCP code")
