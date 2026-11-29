@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -174,6 +175,73 @@ def _remove_quietly(target, plugins, staging_parent):
     shutil.rmtree(target)
 
 
+def _query_wake_status():
+    try:
+        raw = str(command("omarchy-shell", "omarchy.monitor", "wakeStatus") or "").strip()
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _wake_settled(status):
+    return (
+        not status.get("pausedCount")
+        and not status.get("parkedCount")
+        and not status.get("busy")
+    )
+
+
+def _wake_dev_displays():
+    """Wake any input-paused monitors while dicey.bar.dev is still active and
+    wait until DisplayService reports zero paused/parked/busy displays before
+    unloading the dev bar. Refuses to unload if a display is still paused or
+    waiting on an active confirmation timeout."""
+    try:
+        reply = str(command("omarchy-shell", "omarchy.monitor", "wakeDisplays") or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return
+    status = _query_wake_status()
+    if status is not None:
+        if _wake_settled(status):
+            return
+        # Allow a 10 s Apply confirmation overlay to finish/revert cleanly.
+        timeout = 13.0 if status.get("confirming") else 5.0
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            status = _query_wake_status()
+            if status is None:
+                # A pause is known: only a settled answer lets the bar unload.
+                continue
+            if status.get("pausedCount") and not status.get("confirming"):
+                try:
+                    command("omarchy-shell", "omarchy.monitor", "wakeDisplays")
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            if _wake_settled(status):
+                return
+        raise RuntimeError(
+            "Refusing to unload dicey.bar.dev while displays are still paused, parked, "
+            "or waiting on an Apply confirmation. Finish or cancel confirmation, run "
+            "'omarchy-shell omarchy.monitor wakeDisplays', and re-run 'scripts/dev.py restore'."
+        )
+    if not reply.startswith("woke ") or reply.startswith("woke 0"):
+        return
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        try:
+            mons = json.loads(command("hyprctl", "monitors", "all", "-j"))
+            if isinstance(mons, list) and all(
+                not m.get("disabled") and str(m.get("mirrorOf") or "none").lower() == "none"
+                for m in mons if isinstance(m, dict) and m.get("name")
+            ):
+                return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.25)
+
+
 def restore(journal, plugins, plugin_id, staging_parent=None):
     if not journal.exists():
         raise ValueError("No development session to restore.")
@@ -182,7 +250,10 @@ def restore(journal, plugins, plugin_id, staging_parent=None):
     target = plugins / dev_id
     if target.exists() or target.is_symlink():
         require_owned(target, plugin_id)
-    if KIND != "bar" and any(row["id"] == dev_id and row["enabled"] for row in listed()):
+    dev_active = any(row["id"] == dev_id and row["enabled"] for row in listed())
+    if KIND == "bar" and dev_active:
+        _wake_dev_displays()
+    if KIND != "bar" and dev_active:
         command("omarchy", "plugin", "disable", dev_id)
     command("omarchy", "plugin", "enable", previous)
     if target.exists():
@@ -190,6 +261,71 @@ def restore(journal, plugins, plugin_id, staging_parent=None):
     rescan_until(dev_id, False)
     journal.unlink()
     print(f"Restored {previous}; production files were not modified.", flush=True)
+
+
+def seed_dev_state(state_base):
+    """Copy production display state into the isolated dev state directory on
+    session start so dev mode begins from current settings without touching
+    production files. Always validates the dev state directory and opens source
+    files relative to a verified directory fd with O_NOFOLLOW."""
+    dev_dir = state_base / "dicey-bar-dev"
+    dev_fd = open_state(dev_dir)
+    try:
+        prod = state_base / "dicey-bar"
+        try:
+            prod_fd = os.open(prod, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            # No production state yet: the dev session starts empty too.
+            for name in ("displays.json", "ddc.json"):
+                try:
+                    os.unlink(name, dir_fd=dev_fd)
+                except FileNotFoundError:
+                    pass
+            return
+        except OSError:
+            return
+        try:
+            prod_info = os.fstat(prod_fd)
+            if prod_info.st_uid != os.getuid() or prod_info.st_mode & 0o022:
+                return
+            for name in ("displays.json", "ddc.json"):
+                try:
+                    src_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=prod_fd)
+                except FileNotFoundError:
+                    # Production has none: drop the dev copy so an older dev
+                    # session's state is never mixed with current production.
+                    try:
+                        os.unlink(name, dir_fd=dev_fd)
+                    except FileNotFoundError:
+                        pass
+                    continue
+                except OSError:
+                    continue
+                try:
+                    if not stat.S_ISREG(os.fstat(src_fd).st_mode):
+                        continue
+                    with os.fdopen(src_fd, "rb") as src_handle:
+                        src_fd = -1
+                        data = src_handle.read()
+                finally:
+                    if src_fd >= 0:
+                        os.close(src_fd)
+                tmp = f".{name}.seed.{os.getpid()}"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dev_fd)
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                    os.replace(tmp, name, src_dir_fd=dev_fd, dst_dir_fd=dev_fd)
+                except BaseException:
+                    try:
+                        os.unlink(tmp, dir_fd=dev_fd)
+                    except OSError:
+                        pass
+                    raise
+        finally:
+            os.close(prod_fd)
+    finally:
+        os.close(dev_fd)
 
 
 def open_state(path):
@@ -219,7 +355,9 @@ def main():
     plugin_id = PLUGIN_ID
     kind = KIND
     plugins = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "omarchy/plugins"
-    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "omarchy/development"
+    # Same fallback as the helper: an empty XDG_STATE_HOME means unset.
+    state_base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    state = state_base / "omarchy/development"
     state_fd = open_state(state)  # Kept open for the process lifetime.
     # Use the verified directory itself, so a swapped path cannot redirect writes.
     journal = Path(f"/proc/self/fd/{state_fd}") / (plugin_id + ".json")
@@ -242,6 +380,7 @@ def main():
         if len(previous) != 1:
             parser.exit(1, f"Expected one enabled {kind}; found {previous}. No activation changed.\n")
         files = snapshot(ROOT)
+        seed_dev_state(state_base)
         journal.write_text(json.dumps({"previous": previous[0]}) + "\n")
         signal.signal(signal.SIGTERM, interrupted)
         signal.signal(signal.SIGINT, interrupted)

@@ -571,8 +571,206 @@ function solve(outputs, fixed, alignWithin) {
   return result
 }
 
+function cleanNeighbour(nb) {
+  if (!nb || typeof nb !== "object" || !nb.fp) return null
+  if (nb.edge !== "left" && nb.edge !== "right" && nb.edge !== "above" && nb.edge !== "below") return null
+  var offset = Number(nb.offset)
+  return { fp: String(nb.fp), edge: nb.edge, offset: isFinite(offset) ? offset : 0 }
+}
+
+function cleanExtendedPositions(positions, fps) {
+  if (!positions || typeof positions !== "object") return null
+  var out = {}
+  var count = 0
+  for (var i = 0; i < fps.length; i++) {
+    var fp = fps[i]
+    var p = positions[fp]
+    if (!p || typeof p !== "object") return null
+    var x = Number(p.x)
+    var y = Number(p.y)
+    if (!isFinite(x) || !isFinite(y)) return null
+    out[fp] = { x: Math.round(x), y: Math.round(y) }
+    count++
+  }
+  return count > 0 ? out : null
+}
+
+// Attempts to restore a full extended arrangement for `activeIndices` as a
+// group from `cachedExtended` or `memory.layouts[key].extendedOutputs`.
+// Respects intervening user layout edits when `cachedExtended === false`.
+function applyExtendedGroup(outputs, activeIndices, memory, cachedExtended) {
+  if (cachedExtended === false || activeIndices.length < 2) return false
+  var activeFps = activeIndices.map(function(idx) { return outputs[idx].fp })
+  var group = cleanExtendedPositions(cachedExtended, activeFps)
+  if (!group) {
+    var mem = normalizeMemory(memory)
+    var lay = mem.layouts[layoutKey(activeFps)]
+    if (lay && lay.extendedOutputs) group = cleanExtendedPositions(lay.extendedOutputs, activeFps)
+  }
+  if (!group) return false
+  var trial = outputs.map(function(o) {
+    var c = {}
+    for (var k in o) c[k] = o[k]
+    if (o.mode) c.mode = { w: o.mode.w, h: o.mode.h, hz: o.mode.hz }
+    return c
+  })
+  for (var i = 0; i < activeIndices.length; i++) {
+    var idx = activeIndices[i]
+    trial[idx].x = group[trial[idx].fp].x
+    trial[idx].y = group[trial[idx].fp].y
+  }
+  if (!layoutValid(trial, activeIndices)) return false
+  for (var j = 0; j < activeIndices.length; j++) {
+    var aIdx = activeIndices[j]
+    outputs[aIdx].x = trial[aIdx].x
+    outputs[aIdx].y = trial[aIdx].y
+  }
+  return true
+}
+
+function invertEdge(edge) {
+  if (edge === "left") return "right"
+  if (edge === "right") return "left"
+  if (edge === "above") return "below"
+  if (edge === "below") return "above"
+  return ""
+}
+
+function restoreDisabledSettings(o, availableModes, saved) {
+  if (!o) return
+  var wasOffInLive = o.disabledInLive === true || !(o.mode && o.mode.w > 0 && o.mode.h > 0 && o.mode.hz > 0)
+  var mode = null
+  if (wasOffInLive && saved && saved.mode) {
+    mode = pickMode(availableModes, saved.mode)
+  }
+  if (!mode) mode = ensureEnabledMode(o, availableModes, saved)
+  if (mode) o.mode = mode
+  if (wasOffInLive && saved) {
+    if (Number(saved.scale) > 0 && o.mode) o.scale = cleanScale(saved.scale, o.mode.w, o.mode.h)
+    if (saved.transform !== undefined) o.transform = cleanTransform(saved.transform)
+    if ([0, 1, 2].indexOf(Number(saved.vrr)) !== -1) o.vrr = Number(saved.vrr)
+    // A disabled output reads back as SDR; HDR is only ever saved for a
+    // display that reported HDR support.
+    if (typeof saved.hdr === "boolean") o.hdr = saved.hdr
+  }
+  delete o.disabledInLive
+}
+
+// Restores an output's relative (x, y) against currently active non-mirrored
+// outputs using a cached or remembered neighbour (forward or reverse from an
+// active anchor), falling back to any saved layout where both outputs were
+// enabled and unmirrored.
+function restoreOutputPosition(output, activeOutputs, memory, cachedNeighbours) {
+  if (!output || !Array.isArray(activeOutputs) || !activeOutputs.length) return false
+  var mem = normalizeMemory(memory)
+  var saved = mem.monitors[output.fp] || null
+  var memo = cleanNeighbour(cachedNeighbours && cachedNeighbours[output.fp])
+    || cleanNeighbour(saved && saved.lastNeighbour)
+  if (memo) {
+    for (var i = 0; i < activeOutputs.length; i++) {
+      var nb = activeOutputs[i]
+      if (nb && nb.fp === memo.fp && nb.enabled && !nb.autoOff && !cleanMirrorOf(nb.mirrorOf)) {
+        var spot = placeBeside(output, nb, memo.edge, memo.offset)
+        output.x = spot.x
+        output.y = spot.y
+        return true
+      }
+    }
+  }
+  // Reverse neighbour link: an active anchor whose own lastNeighbour names this output.
+  for (var r = 0; r < activeOutputs.length; r++) {
+    var actNb = activeOutputs[r]
+    if (!actNb || !actNb.enabled || actNb.autoOff || cleanMirrorOf(actNb.mirrorOf)) continue
+    var actSaved = mem.monitors[actNb.fp] || null
+    var actMemo = cleanNeighbour(cachedNeighbours && cachedNeighbours[actNb.fp])
+      || cleanNeighbour(actSaved && actSaved.lastNeighbour)
+    if (actMemo && actMemo.fp === output.fp) {
+      var inv = invertEdge(actMemo.edge)
+      if (inv) {
+        var revSpot = placeBeside(output, actNb, inv, -actMemo.offset)
+        output.x = revSpot.x
+        output.y = revSpot.y
+        return true
+      }
+    }
+  }
+  var bestLayout = null
+  for (var key in mem.layouts) {
+    var lay = mem.layouts[key]
+    if (!lay) continue
+    var sources = []
+    if (lay.extendedOutputs) sources.push(lay.extendedOutputs)
+    if (lay.outputs) sources.push(lay.outputs)
+    for (var sIdx = 0; sIdx < sources.length; sIdx++) {
+      var map = sources[sIdx]
+      var so = map[output.fp]
+      if (!so || so.enabled === false || cleanMirrorOf(so.mirrorOf) || so.mirrorTargetFp) continue
+      for (var j = 0; j < activeOutputs.length; j++) {
+        var act = activeOutputs[j]
+        var sa = act ? map[act.fp] : null
+        if (!sa || sa.enabled === false || cleanMirrorOf(sa.mirrorOf) || sa.mirrorTargetFp) continue
+        var used = String(lay.lastUsed || "")
+        if (!bestLayout || used > bestLayout.used) {
+          bestLayout = { used: used, dx: (Number(so.x) || 0) - (Number(sa.x) || 0), dy: (Number(so.y) || 0) - (Number(sa.y) || 0), anchor: act }
+        }
+      }
+    }
+  }
+  if (bestLayout) {
+    output.x = bestLayout.anchor.x + bestLayout.dx
+    output.y = bestLayout.anchor.y + bestLayout.dy
+    return true
+  }
+  return false
+}
+
+// Re-enables (or disables) draft[index], restoring saved mode/scale/transform
+// and relative position against active neighbours when turning back on.
+function toggleOutputEnabled(outputs, index, enabled, memory, availableModes, cachedNeighbours, cachedExtended) {
+  var next = (Array.isArray(outputs) ? outputs : []).map(function(o) {
+    var c = {}
+    for (var k in o) c[k] = o[k]
+    if (o.mode) c.mode = { w: o.mode.w, h: o.mode.h, hz: o.mode.hz }
+    return c
+  })
+  if (index < 0 || index >= next.length || !next[index]) return solve(next)
+  var o = next[index]
+  if (!enabled) {
+    o.enabled = false
+    o.mirrorOf = ""
+    return solve(next)
+  }
+  var mem = normalizeMemory(memory)
+  var saved = mem.monitors[o.fp] || null
+  restoreDisabledSettings(o, availableModes, saved)
+  o.enabled = true
+  o.mirrorOf = ""
+  var activeOrder = []
+  var others = []
+  for (var i = 0; i < next.length; i++) {
+    if (next[i].enabled && !next[i].autoOff && !cleanMirrorOf(next[i].mirrorOf)) {
+      activeOrder.push(i)
+      if (i !== index) others.push(next[i])
+    }
+  }
+  var explicitGroup = cleanExtendedPositions(cachedExtended, activeOrder.map(function(idx) { return next[idx].fp }))
+  var hasCachedNb = !!cleanNeighbour(cachedNeighbours && cachedNeighbours[o.fp])
+  var allowSavedGroup = cachedExtended !== false && !hasCachedNb
+  if (!applyExtendedGroup(next, activeOrder, allowSavedGroup ? mem : null, explicitGroup || (allowSavedGroup ? null : false))) {
+    restoreOutputPosition(o, others, mem, cachedNeighbours)
+    // Its saved spot may be taken: fit it around the outputs already on
+    // rather than repacking them.
+    if (others.length) {
+      var spot = attach(rectOf(o), others.map(rectOf), 0)
+      o.x = spot.x
+      o.y = spot.y
+    }
+  }
+  return solve(next, layoutValid(next, activeOrder) ? undefined : index)
+}
+
 // One-click multi-monitor layout presets: "extend", "external", "internal", "mirror".
-function applyLayoutPreset(outputs, preset) {
+function applyLayoutPreset(outputs, preset, memory, availableModesByName, cachedNeighbours, cachedExtended) {
   var list = (Array.isArray(outputs) ? outputs : []).map(function(o) {
     var c = {}
     for (var k in o) c[k] = o[k]
@@ -584,11 +782,62 @@ function applyLayoutPreset(outputs, preset) {
 
   var hasInternal = avail.some(function(o) { return o.internal })
   var hasExternal = avail.some(function(o) { return !o.internal })
+  var mem = normalizeMemory(memory)
+  var modesMap = availableModesByName && typeof availableModesByName === "object" ? availableModesByName : {}
 
   if (preset === "extend") {
+    var alreadyActive = avail.filter(function(o) { return o.enabled && !cleanMirrorOf(o.mirrorOf) })
+    var toRestore = []
     for (var i = 0; i < avail.length; i++) {
-      avail[i].enabled = true
-      avail[i].mirrorOf = ""
+      var ao = avail[i]
+      var needsRestore = !ao.enabled || !!cleanMirrorOf(ao.mirrorOf)
+      var saved = mem.monitors[ao.fp] || null
+      if (!ao.enabled) restoreDisabledSettings(ao, modesMap[ao.name] || [], saved)
+      ao.enabled = true
+      ao.mirrorOf = ""
+      if (needsRestore) toRestore.push(ao)
+    }
+    var activeOrder = []
+    for (var a = 0; a < list.length; a++) {
+      if (list[a].enabled && !list[a].autoOff && !cleanMirrorOf(list[a].mirrorOf)) activeOrder.push(a)
+    }
+    if (!applyExtendedGroup(list, activeOrder, mem, cachedExtended)) {
+      // Resolve anchors iteratively (forward and reverse links) so multi-hop
+      // chains (e.g. A/B/C enumerated as A, C, B) place B against A before C.
+      // Attach each restored tile around already-placed outputs so existing
+      // active (potentially user-edited) tiles are never displaced to make room.
+      var activeSoFar = alreadyActive.slice()
+      var placedRects = activeSoFar.map(rectOf)
+      var pending = toRestore.slice()
+      var progressed = true
+      while (pending.length && progressed) {
+        progressed = false
+        var still = []
+        for (var r = 0; r < pending.length; r++) {
+          if (restoreOutputPosition(pending[r], activeSoFar, mem, cachedNeighbours)) {
+            if (placedRects.length) {
+              var snapped = attach(rectOf(pending[r]), placedRects, 0)
+              pending[r].x = snapped.x
+              pending[r].y = snapped.y
+            }
+            placedRects.push(rectOf(pending[r]))
+            activeSoFar.push(pending[r])
+            progressed = true
+          } else {
+            still.push(pending[r])
+          }
+        }
+        pending = still
+      }
+      for (var rem = 0; rem < pending.length; rem++) {
+        if (placedRects.length) {
+          var fallbackSnap = attach(rectOf(pending[rem]), placedRects, 0)
+          pending[rem].x = fallbackSnap.x
+          pending[rem].y = fallbackSnap.y
+        }
+        placedRects.push(rectOf(pending[rem]))
+        activeSoFar.push(pending[rem])
+      }
     }
   } else if (preset === "external" && hasExternal) {
     for (var j = 0; j < avail.length; j++) {
@@ -602,9 +851,10 @@ function applyLayoutPreset(outputs, preset) {
     }
   } else if (preset === "mirror") {
     var source = avail.filter(function(o) { return o.internal })[0] || avail[0]
-    for (var m = 0; m < avail.length; m++) {
-      avail[m].enabled = true
-      avail[m].mirrorOf = avail[m] === source ? "" : source.name
+    for (var mIdx = 0; mIdx < avail.length; mIdx++) {
+      if (!avail[mIdx].enabled) restoreDisabledSettings(avail[mIdx], modesMap[avail[mIdx].name] || [], mem.monitors[avail[mIdx].fp] || null)
+      avail[mIdx].enabled = true
+      avail[mIdx].mirrorOf = avail[mIdx] === source ? "" : source.name
     }
   }
   return solve(list)
@@ -847,6 +1097,7 @@ function planFromLive(monitors, memory, autoOff, pauseModes, appliedParks) {
   }
   return monitors.map(function(m, i) {
     var out = liveOutput(m, ids[i], monitors)
+    if (!out.enabled) out.disabledInLive = true
     var profile = mem.monitors[out.fp]
     // Hyprland reports whether VRR is active, not the Off/On/Fullscreen
     // setting, so the remembered setting is the one to edit and revert to.
@@ -1206,9 +1457,45 @@ function remember(memory, plan, now, options) {
   if (savedTextSize !== null) layout.textSize = savedTextSize
   var savedNightLight = cleanNightLight(opts.nightLight !== undefined ? opts.nightLight : prevLayout.nightLight)
   if (savedNightLight !== null) layout.nightLight = savedNightLight
+  var memberFps = members.map(function(o) { return o.fp })
+  var allExtended = members.length > 0 && members.every(function(o) { return o.enabled && !cleanMirrorOf(o.mirrorOf) })
+  if (allExtended) {
+    var extMap = {}
+    for (var ei = 0; ei < members.length; ei++) extMap[members[ei].fp] = { x: members[ei].x, y: members[ei].y }
+    layout.extendedOutputs = extMap
+  } else if (opts.layoutEdited !== true) {
+    // Only preserve a prior extended group when the remaining active monitors
+    // have not been rearranged onto a different axis/order (e.g. dragging C
+    // below A while B is disabled must survive Apply -> re-enable B).
+    var prevExt = cleanExtendedPositions(opts.extendedPositions, memberFps)
+      || cleanExtendedPositions(prevLayout.extendedOutputs, memberFps)
+      || cleanExtendedPositions(prevLayout.outputs && members.every(function(o) {
+        var po = prevLayout.outputs[o.fp]
+        return po && po.enabled !== false && !cleanMirrorOf(po.mirrorOf) && !po.mirrorTargetFp
+      }) ? prevLayout.outputs : null, memberFps)
+    if (prevExt) {
+      var activeMembers = members.filter(function(o) { return o.enabled && !cleanMirrorOf(o.mirrorOf) })
+      var consistent = true
+      for (var c1 = 0; c1 < activeMembers.length && consistent; c1++) {
+        for (var c2 = c1 + 1; c2 < activeMembers.length && consistent; c2++) {
+          var a1 = activeMembers[c1], a2 = activeMembers[c2]
+          var p1 = prevExt[a1.fp], p2 = prevExt[a2.fp]
+          var dxNow = a2.x - a1.x, dyNow = a2.y - a1.y
+          var dxOld = p2.x - p1.x, dyOld = p2.y - p1.y
+          if ((dxNow === 0) !== (dxOld === 0) || (dyNow === 0) !== (dyOld === 0)
+              || (dxNow * dxOld < 0) || (dyNow * dyOld < 0)) {
+            consistent = false
+          }
+        }
+      }
+      if (consistent) layout.extendedOutputs = prevExt
+    }
+  }
+  var savedNeighbours = opts.savedNeighbours && typeof opts.savedNeighbours === "object" ? opts.savedNeighbours : null
   for (var i = 0; i < plan.length; i++) {
     var o = plan[i]
     var previous = mem.monitors[o.fp] || {}
+    var fallbackNb = cleanNeighbour(savedNeighbours && savedNeighbours[o.fp])
     if (!o.autoOff) {
       var outEntry = { x: o.x, y: o.y, enabled: o.enabled }
       var mirrorName = cleanMirrorOf(o.mirrorOf)
@@ -1219,10 +1506,11 @@ function remember(memory, plan, now, options) {
       layout.outputs[o.fp] = outEntry
     }
     // An output that is off reports the last mode it ran, which is not a new
-    // choice; keep what was saved for it.
+    // choice; keep what was saved for it (preserving pre-disable neighbour).
     if (!o.enabled || o.autoOff) {
       if (mem.monitors[o.fp]) {
         stripLegacyDdc(mem.monitors[o.fp])
+        if (fallbackNb) mem.monitors[o.fp].lastNeighbour = fallbackNb
         continue
       }
     }
@@ -1241,6 +1529,7 @@ function remember(memory, plan, now, options) {
     if (brightness !== null) profile.brightness = brightness
     var neighbour = o.enabled && !o.autoOff && !o.mirrorOf ? neighbourOf(o, members) : null
     if (neighbour) profile.lastNeighbour = neighbour
+    else if (fallbackNb) profile.lastNeighbour = fallbackNb
     else if (previous.lastNeighbour) profile.lastNeighbour = previous.lastNeighbour
     mem.monitors[o.fp] = profile
   }
@@ -1459,11 +1748,11 @@ function autoOffFor(plan, lidClosed, ddcOff) {
 //                unreadable answers with no valid one -> UNSUPPORTED, and a
 //                monitor that answered once (VCP, or SCDC without a lock)
 //                gets 5 reads in all
-//   WATCHING     5s polls (1s confirm burst after first away/off read); 3
-//                away/off reads (another input, HDCP off, or SCDC unlock) -> PAUSED
-//   PAUSED       3s polls; this PC's input / an SCDC lock -> wake; 2
-//                unreadable -> wake. No lock / power-off keeps a mirror-parked
-//                pause (it is parked lit, so it can always wake)
+//   WATCHING     5s polls (2s for settled SCDC; 1s confirm burst after first
+//                away/off read); 3 away/off reads -> PAUSED
+//   PAUSED       3s polls (2s for SCDC); this PC's input / an SCDC lock ->
+//                wake; 2 unreadable -> wake. No lock / power-off keeps a
+//                mirror-parked pause (it is parked lit, so it can always wake)
 //   UNVERIFIED   started on another input than the learned one; never pauses
 //                until this PC's input is seen
 //   SNOOZED      woken by hand; never pauses until this PC's input is seen
@@ -1480,6 +1769,7 @@ var DDC_WAKE_AMBIGUOUS = 2
 var DDC_FLAP_WINDOW_MS = 600000
 var DDC_FLAP_LIMIT = 3
 var DDC_INTERVAL_CONFIRM = 1000
+var DDC_INTERVAL_SCDC = 2000
 var DDC_INTERVAL_PAUSED = 3000
 var DDC_INTERVAL_ACTIVE = 5000
 var DDC_INTERVAL_SLOW = 15000
@@ -1652,7 +1942,8 @@ function ddcTransition(st, reading, ctx) {
   var bus = reading && reading.bus !== undefined && reading.bus !== null ? String(reading.bus) : ""
   if (/^[0-9]{1,6}$/.test(bus)) s.detectedBus = bus
   if (status === "busy") return { state: s, learn: null }
-  s.lastPollAt = now
+  var pollAt = Number(c.pollAt)
+  s.lastPollAt = (isFinite(pollAt) && pollAt > 0 && pollAt <= now) ? pollAt : now
   if (status === "dpms_off") {
     // The monitor (or desktop) is DPMS-blanked: no evidence either way. A
     // half-built pause streak is dropped, and the monitor is marked held at
@@ -2150,8 +2441,8 @@ function ddcStateInterval(st) {
   if (!st) return 0
   if (st.state === "WATCHING" && st.otherStreak > 0 && st.otherStreak < DDC_PAUSE_STREAK) return DDC_INTERVAL_CONFIRM
   if (st.mode === "scdc") {
-    if (st.state === "PAUSED") return DDC_INTERVAL_PAUSED
-    if (st.state === "WATCHING" || st.state === "UNVERIFIED" || st.state === "SNOOZED") return DDC_INTERVAL_ACTIVE
+    if (st.state === "PAUSED" || st.state === "WATCHING" || st.state === "UNVERIFIED" || st.state === "SNOOZED")
+      return DDC_INTERVAL_SCDC
   }
   if (st.state === "PROBING" && st.probeSawScdc === true) return DDC_INTERVAL_PAUSED
   if (st.state === "PAUSED") return DDC_INTERVAL_PAUSED

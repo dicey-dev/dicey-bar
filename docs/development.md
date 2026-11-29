@@ -100,7 +100,8 @@ omarchy plugin add https://github.com/dicey-dev/dicey-bar.git
 omarchy bar use dicey.bar
 # Later, deliberately review and install a published update:
 omarchy plugin update dicey.bar
-# Roll back to stock before removing:
+# Wake any input-paused external monitors first, confirm they are back, then roll back and remove:
+omarchy-shell omarchy.monitor wakeDisplays
 omarchy bar use omarchy.bar
 omarchy plugin remove dicey.bar
 ```

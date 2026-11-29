@@ -56,7 +56,6 @@ IS_DEV = PLUGIN_ID != ("dicey." + "bar")
 BEGIN = "-- BEGIN dicey.bar displays"
 END = "-- END dicey.bar displays"
 FOREIGN_BLOCKS = ("im0001gt.screens",)
-TAKEOVER_HEADER = "-- Monitor rules are managed by the Displays panel in Dicey Bar (block below)."
 CATCH_ALL = 'hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })'
 HYPRCTL_TIMEOUT = 10
 DDC_TIMEOUT = 4
@@ -126,6 +125,110 @@ def state_dir() -> Path:
     return Path(base) / folder
 
 
+@contextlib.contextmanager
+def _open_private_dir(path: Path):
+    """Open and verify a private, user-owned, non-symlink directory, yielding
+    its open directory fd so subsequent file operations stay bound to it."""
+    refusal = f"refusing non-private state directory: {path}"
+    if path.is_symlink():
+        raise ValueError(refusal)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise ValueError(refusal) from None
+    try:
+        info = os.fstat(dir_fd)
+        if info.st_uid != os.getuid() or (info.st_mode & 0o022):
+            raise ValueError(refusal)
+        yield dir_fd
+    finally:
+        os.close(dir_fd)
+
+
+@contextlib.contextmanager
+def _open_private_state_dir():
+    """Open and verify the state directory (private, user-owned, not a symlink)."""
+    with _open_private_dir(state_dir()) as dir_fd:
+        yield dir_fd
+
+
+def _ensure_private_dir(path: Path) -> Path:
+    """Create/verify a private user-owned directory, refusing symlinks or
+    group/other-writable directories."""
+    with _open_private_dir(path):
+        return path
+
+
+def _bus_lock_dir() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return Path(runtime) / "dicey-bar-i2c"
+    return state_dir()
+
+
+def _atomic_write_in_dir(dir_fd: int, filename: str, text: str, mode: int = 0o600) -> None:
+    """Atomically write `filename` inside a verified open directory fd,
+    refusing to overwrite a symlink target."""
+    try:
+        st = os.lstat(filename, dir_fd=dir_fd)
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing to write through a symlink: {filename}")
+    except FileNotFoundError:
+        pass
+    tmp = f".{filename}.{os.getpid()}.{time.monotonic_ns()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _read_text_in_dir(dir_fd: int, filename: str):
+    """Read a regular UTF-8 file inside `dir_fd` with O_NOFOLLOW|O_NONBLOCK, else None."""
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            fd = -1
+            return stream.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _read_state_text(filename: str, dir_fd: int = None):
+    """Read a regular file inside the verified private state dir, else None."""
+    if dir_fd is not None:
+        return _read_text_in_dir(dir_fd, filename)
+    path = state_dir()
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or (info.st_mode & 0o022):
+            return None
+        return _read_text_in_dir(fd, filename)
+    finally:
+        os.close(fd)
+
+
 def memory_path() -> Path:
     return state_dir() / "displays.json"
 
@@ -151,11 +254,11 @@ def brightness_lock_path() -> Path:
 
 
 def monitors_lua_path() -> Path:
+    if IS_DEV:
+        return state_dir() / "monitors.lua"
     override = os.environ.get("DICEY_DISPLAYS_MONITORS_LUA")
     if override:
         return Path(override)
-    if IS_DEV:
-        return state_dir() / "monitors.lua"
     return home() / ".config" / "hypr" / "monitors.lua"
 
 
@@ -513,25 +616,19 @@ def validate_lua_syntax(text: str) -> None:
 
 
 def splice_block(text: str, outputs: list) -> str:
-    """monitors.lua with the managed block replaced. On first takeover of a
-    known foreign display manager, any non-monitor settings it held (including
-    multiline `hl.config({...})`) are preserved OUTSIDE our managed markers so
-    later rewrites only ever touch our own generated lines."""
+    """monitors.lua with our managed block replaced. Never silently strips
+    another monitor manager's block: refuses with a clear error whenever a
+    known foreign manager block is present in monitors.lua."""
     lines = text.split("\n") if text else []
+    for owner in FOREIGN_BLOCKS:
+        if _block_span(lines, f"-- BEGIN {owner}", f"-- END {owner}") is not None:
+            raise ValueError(
+                f"monitors.lua already has a managed block from {owner}; "
+                f"remove it before applying layouts in Dicey Bar"
+            )
     span = _block_span(lines, BEGIN, END)
     carried_outside = []
-    if span is None:
-        for owner in FOREIGN_BLOCKS:
-            span = _block_span(lines, f"-- BEGIN {owner}", f"-- END {owner}")
-            if span is not None:
-                body = "\n".join(lines[span[0] + 1:span[1]])
-                preserved = strip_hl_monitor_calls(body)
-                if preserved:
-                    carried_outside = preserved.split("\n")
-                lines = [TAKEOVER_HEADER if line.strip().startswith(f"-- Managed by {owner}") else line
-                         for line in lines]
-                break
-    else:
+    if span is not None:
         # Backward compatibility: if an older dicey.bar block already held
         # non-monitor lines inside its markers, hoist them cleanly outside.
         body = "\n".join(lines[span[0] + 1:span[1]])
@@ -589,11 +686,27 @@ def atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
         raise
 
 
-def write_monitors_lua(outputs: list, path: Path = None, *, remove_block: bool = False) -> bool:
+def _write_monitors_lua_in_dir(dir_fd: int, outputs: list, *, remove_block: bool = False) -> bool:
+    original = _read_text_in_dir(dir_fd, "monitors.lua") or ""
+    updated = remove_managed_block(original) if remove_block else splice_block(original, outputs)
+    if updated == original:
+        return False
+    if original and BEGIN not in original and _read_text_in_dir(dir_fd, "monitors.lua.dicey-bar-backup") is None:
+        _atomic_write_in_dir(dir_fd, "monitors.lua.dicey-bar-backup", original, 0o600)
+    _atomic_write_in_dir(dir_fd, "monitors.lua", updated, 0o600)
+    return True
+
+
+def write_monitors_lua(outputs: list, path: Path = None, *, remove_block: bool = False, dir_fd: int = None) -> bool:
     """Writes or removes the managed block. Left alone when unchanged so
     Hyprland doesn't reload needlessly. Keeps a one-time backup and preserves
     existing file permissions."""
     path = path or monitors_lua_path()
+    if IS_DEV and path == state_dir() / "monitors.lua":
+        if dir_fd is not None:
+            return _write_monitors_lua_in_dir(dir_fd, outputs, remove_block=remove_block)
+        with _open_private_state_dir() as verified_fd:
+            return _write_monitors_lua_in_dir(verified_fd, outputs, remove_block=remove_block)
     if path.is_symlink():
         raise ValueError(f"refusing to write through a symlink: {path}")
     existed = path.exists()
@@ -672,11 +785,14 @@ def hyprctl_json(*args):
     return json.loads(result.stdout)
 
 
-def load_memory() -> dict:
+def load_memory(dir_fd: int = None) -> dict:
+    raw = _read_state_text("displays.json", dir_fd)
+    if raw is None:
+        return {}
     try:
-        data = json.loads(memory_path().read_text(encoding="utf-8"))
+        data = json.loads(raw)
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except ValueError:
         return {}
 
 
@@ -775,8 +891,11 @@ def suspend_clock_ms() -> int:
 
 def state() -> dict:
     mem = load_memory()
+    monitors = connected_monitors()
+    dpms_at_ms = int(round(time.monotonic() * 1000))
     return {
-        "monitors": connected_monitors(),
+        "monitors": monitors,
+        "dpmsAtMs": dpms_at_ms,
         "lidClosed": lid_closed(),
         "nightLight": nightlight_state(),
         "memory": mem,
@@ -1102,13 +1221,26 @@ LOCK_BUSY = "busy"
 LOCK_UNUSABLE = "ambiguous"
 
 
-def _try_lock():
-    """A non-blocking hold on Omarchy's brightness lock: the fd (an int), else
-    the reading to report without touching the bus. `busy` (LOCK_BUSY) only
-    while someone else holds it, which passes; `ambiguous` (LOCK_UNUSABLE) when
-    the lock file cannot be trusted (a symlink, not a regular file, someone
-    else's, unopenable), which may never pass, so it fails open instead of
-    reading as busy forever. The I2C bus is never touched without the lock."""
+def _try_lock(bus=None):
+    """A non-blocking hold on Omarchy's brightness lock (and, when `bus` is given,
+    an exclusive per-bus lock): returns an fd (or `(global_fd, bus_fd)` tuple),
+    else the reading to report without touching the bus.
+
+    With `bus=None` (e.g. `ddcutil detect`, which scans every bus), takes
+    LOCK_EX on Omarchy's brightness lock. With a specific `bus`, takes LOCK_SH
+    on Omarchy's brightness lock (still mutually exclusive with external
+    `omarchy-brightness-display` and `ddcutil detect`, which take LOCK_EX) plus
+    LOCK_EX on that bus's private lock file so a slow VCP read on one I2C bus
+    never stalls a <1 ms SCDC read on a different bus while same-bus reads stay
+    strictly serialized.
+
+    `busy` (LOCK_BUSY) only while someone else holds it, which passes;
+    `ambiguous` (LOCK_UNUSABLE) when a lock file cannot be trusted (a symlink,
+    not a regular file, someone else's, unopenable), which may never pass, so it
+    fails open instead of reading as busy forever. The I2C bus is never touched
+    without the lock."""
+    if bus is not None and not re.fullmatch(r"\d{1,6}", str(bus)):
+        return LOCK_UNUSABLE
     try:
         fd = os.open(str(brightness_lock_path()),
                      os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
@@ -1119,24 +1251,47 @@ def _try_lock():
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             os.close(fd)
             return LOCK_UNUSABLE
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_EX if bus is None else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
     except OSError as error:
         os.close(fd)
         if isinstance(error, BlockingIOError) or error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
             return LOCK_BUSY
         return LOCK_UNUSABLE
-    return fd
+    if bus is None:
+        return fd
+    bus_fd = -1
+    try:
+        with _open_private_dir(_bus_lock_dir()) as dir_fd:
+            bus_fd = os.open(f".bus-{bus}.lock",
+                             os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        info = os.fstat(bus_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            os.close(bus_fd)
+            os.close(fd)
+            return LOCK_UNUSABLE
+        fcntl.flock(bus_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, ValueError) as error:
+        if bus_fd >= 0:
+            os.close(bus_fd)
+        os.close(fd)
+        if isinstance(error, BlockingIOError) or getattr(error, "errno", None) in (errno.EAGAIN, errno.EWOULDBLOCK):
+            return LOCK_BUSY
+        return LOCK_UNUSABLE
+    return (fd, bus_fd)
 
 
 def _locked(fd) -> bool:
-    return isinstance(fd, int) and not isinstance(fd, bool)
+    return (isinstance(fd, int) and not isinstance(fd, bool)) or isinstance(fd, tuple)
 
 
 def _unlock(fd) -> None:
-    try:
-        os.close(fd)
-    except OSError:
-        pass
+    fds = fd if isinstance(fd, tuple) else (fd,)
+    for handle in fds:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
 
 
 def read_vcp_input(bus) -> dict:
@@ -1144,7 +1299,7 @@ def read_vcp_input(bus) -> dict:
     `ambiguous`; a held brightness lock is `busy` (no information at all)."""
     if not re.fullmatch(r"\d+", str(bus or "")):
         return {"status": "ambiguous"}
-    fd = _try_lock()
+    fd = _try_lock(bus)
     if not _locked(fd):
         return {"status": fd}
     try:
@@ -1218,7 +1373,7 @@ def read_hdcp_present(bus) -> dict:
     `busy` while the brightness lock is held, else `ambiguous`."""
     if not re.fullmatch(r"\d{1,6}", str(bus or "")):
         return {"status": "ambiguous"}
-    lock = _try_lock()
+    lock = _try_lock(bus)
     if not _locked(lock):
         return {"status": lock}
     try:
@@ -1257,7 +1412,7 @@ def read_scdc_status(bus) -> dict:
     floating bus reading 0xFF, an unusable lock file) is `ambiguous`."""
     if not re.fullmatch(r"\d{1,6}", str(bus or "")):
         return {"status": "ambiguous"}
-    lock = _try_lock()
+    lock = _try_lock(bus)
     if not _locked(lock):
         return {"status": lock}
     try:
@@ -1387,13 +1542,14 @@ def ddc_read(specs: list, *, detect=()) -> dict:
             seen.add(item[0])
             parsed.append(item)
     live = live_dpms_snapshot()
+    dpms_at_ms = int(round(time.monotonic() * 1000))
     if live is None:
         return {"ok": True, "dpmsKnown": False, "globalIdle": False, "dpms": {}, "readings": {},
                 "suspendMs": suspend_clock_ms()}
     dpms, global_idle = _dpms_view(live)
     if global_idle or not parsed:
-        return {"ok": True, "dpmsKnown": True, "globalIdle": global_idle, "dpms": dpms, "readings": {},
-                "suspendMs": suspend_clock_ms()}
+        return {"ok": True, "dpmsKnown": True, "globalIdle": global_idle, "dpms": dpms, "dpmsAtMs": dpms_at_ms,
+                "readings": {}, "suspendMs": suspend_clock_ms()}
     readings = {}
     sysfs = {}
     scdc_unlocked = {}
@@ -1452,8 +1608,8 @@ def ddc_read(specs: list, *, detect=()) -> dict:
         suspend_after = suspend_clock_ms()
         if suspend_after - suspend_before >= 500:
             readings = {}
-        return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "readings": readings,
-                "suspendMs": suspend_after}
+        return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "dpmsAtMs": dpms_at_ms,
+                "readings": readings, "suspendMs": suspend_after}
     may_detect = {str(n) for n in (detect or ())} & set(names)
     buses = {}
     reported = set()
@@ -1505,8 +1661,8 @@ def ddc_read(specs: list, *, detect=()) -> dict:
         # Readings that spanned a suspend/resume are discarded so stale bus
         # answers can never be observed.
         readings = {}
-    return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "readings": readings,
-            "suspendMs": suspend_after}
+    return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "dpmsAtMs": dpms_at_ms,
+            "readings": readings, "suspendMs": suspend_after}
 
 
 def _valid_fp(fp) -> bool:
@@ -1526,28 +1682,27 @@ def _clean_ddc_entry(entry):
 @contextlib.contextmanager
 def ddc_memory_lock():
     """Blocking lock serializing every ddc.json read-modify-write (learn,
-    forget, persist's migration), so concurrent helpers never lose an update."""
-    folder = state_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(folder / ".ddc.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("ddc.json lock is not a regular file")
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+    forget, persist's migration), bound to a verified private state dir fd."""
+    with _open_private_state_dir() as dir_fd:
+        fd = os.open(".ddc.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("ddc.json lock is not a regular file")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield dir_fd
+        finally:
+            os.close(fd)
 
 
-def _read_ddc_file():
+def _read_ddc_file(dir_fd: int = None):
     """(monitors, migrated) from ddc.json. `migrated` is True once ddc.json was
     written by this helper, after which inline displays.json inputs are dead."""
-    path = ddc_memory_path()
-    if path.is_symlink():
+    text = _read_state_text("ddc.json", dir_fd)
+    if text is None:
         return {}, False
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(text)
+    except ValueError:
         return {}, False
     monitors = raw.get("monitors") if isinstance(raw, dict) else None
     out = {}
@@ -1558,12 +1713,12 @@ def _read_ddc_file():
     return out, isinstance(raw, dict) and raw.get("migrated") is True
 
 
-def load_ddc_memory(legacy_memory=None) -> dict:
+def load_ddc_memory(legacy_memory=None, *, dir_fd: int = None) -> dict:
     """ddc.json, plus, until ddc.json has been written once, any learned input
     an older displays.json kept inline (`ddcInput` + `ddcConnector`) for a
     monitor ddc.json does not know yet. Once migrated, a forgotten input can
     never come back from a stale inline entry."""
-    monitors, migrated = _read_ddc_file()
+    monitors, migrated = _read_ddc_file(dir_fd=dir_fd)
     legacy = legacy_memory.get("monitors") if isinstance(legacy_memory, dict) and not migrated else None
     for fp, profile in (legacy.items() if isinstance(legacy, dict) else []):
         if fp in monitors or not _valid_fp(fp) or not isinstance(profile, dict):
@@ -1578,12 +1733,14 @@ def load_ddc_memory(legacy_memory=None) -> dict:
     return out
 
 
-def write_ddc_memory(ddc_mem: dict) -> dict:
-    path = ddc_memory_path()
-    if path.is_symlink():
-        raise ValueError(f"refusing to write through a symlink: {path}")
+def write_ddc_memory(ddc_mem: dict, *, dir_fd: int = None) -> dict:
     saved = {"version": 1, "migrated": True, "monitors": dict(ddc_mem.get("monitors") or {})}
-    atomic_write(path, json.dumps(saved, indent=2, sort_keys=True) + "\n", 0o600)
+    payload = json.dumps(saved, indent=2, sort_keys=True) + "\n"
+    if dir_fd is not None:
+        _atomic_write_in_dir(dir_fd, "ddc.json", payload, 0o600)
+    else:
+        with _open_private_state_dir() as verified_fd:
+            _atomic_write_in_dir(verified_fd, "ddc.json", payload, 0o600)
     return saved
 
 
@@ -1595,28 +1752,28 @@ def ddc_learn(name: str, fp: str, code: str) -> dict:
     norm = normalize_input_code(code)
     if not norm:
         raise ValueError(f"invalid VCP input code: {code!r}")
-    with ddc_memory_lock():
-        ddc_mem = load_ddc_memory(load_memory())
+    with ddc_memory_lock() as dir_fd:
+        ddc_mem = load_ddc_memory(load_memory(dir_fd=dir_fd), dir_fd=dir_fd)
         ddc_mem["monitors"][fp] = {
             "input": norm,
             "connector": name,
             "learnedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-        saved = write_ddc_memory(ddc_mem)
+        saved = write_ddc_memory(ddc_mem, dir_fd=dir_fd)
     return {"ok": True, "ddcInput": norm, "ddcConnector": name, "label": input_label(norm), "ddcMemory": saved}
 
 
-def _ddc_forget_locked(fp: str, legacy_memory=None) -> dict:
-    ddc_mem = load_ddc_memory(load_memory() if legacy_memory is None else legacy_memory)
+def _ddc_forget_locked(fp: str, legacy_memory=None, *, dir_fd: int = None) -> dict:
+    ddc_mem = load_ddc_memory(load_memory(dir_fd=dir_fd) if legacy_memory is None else legacy_memory, dir_fd=dir_fd)
     ddc_mem["monitors"].pop(fp, None)
-    return write_ddc_memory(ddc_mem)
+    return write_ddc_memory(ddc_mem, dir_fd=dir_fd)
 
 
 def ddc_forget(fp: str, legacy_memory=None) -> dict:
     if not _valid_fp(fp):
         raise ValueError("invalid monitor fingerprint")
-    with ddc_memory_lock():
-        saved = _ddc_forget_locked(fp, legacy_memory)
+    with ddc_memory_lock() as dir_fd:
+        saved = _ddc_forget_locked(fp, legacy_memory, dir_fd=dir_fd)
     return {"ok": True, "ddcMemory": saved}
 
 
@@ -1637,27 +1794,71 @@ def persist(payload: dict) -> dict:
     if memory is not None and not isinstance(memory, dict):
         raise ValueError("memory must be an object")
 
-    # Write monitors.lua FIRST so any failure (symlink, permissions, syntax
-    # check) aborts BEFORE committing the new memory to displays.json.
-    changed = False
-    if remove_block:
-        changed = write_monitors_lua([], remove_block=True)
-    elif outputs is not None:
-        changed = write_monitors_lua(outputs)
+    # Hold a single lock + verified state directory fd across the ENTIRE
+    # persist transaction (monitors.lua snapshot/write, displays.json/ddc.json
+    # writes, and rollback on failure) so concurrent persists never interleave
+    # Lua and memory from different calls and dev rollback stays bound to the
+    # exact directory opened for the write.
+    lua_path = monitors_lua_path()
+    is_dev_lua = IS_DEV and lua_path == state_dir() / "monitors.lua"
+    with ddc_memory_lock() as dir_fd:
+        prev_lua = None
+        prev_lua_mode = 0o644
+        if remove_block or outputs is not None:
+            if is_dev_lua:
+                prev_lua = _read_text_in_dir(dir_fd, "monitors.lua")
+                prev_lua_mode = 0o600
+            elif lua_path.exists() and not lua_path.is_symlink():
+                prev_lua = lua_path.read_text(encoding="utf-8")
+                prev_lua_mode = os.stat(lua_path).st_mode & 0o777
+        changed = False
+        if remove_block:
+            changed = write_monitors_lua([], remove_block=True, dir_fd=dir_fd if is_dev_lua else None)
+        elif outputs is not None:
+            changed = write_monitors_lua(outputs, dir_fd=dir_fd if is_dev_lua else None)
 
-    result = {"ok": True, "monitorsLuaChanged": changed}
-    if memory is None and forget_fp is None:
-        return result
-    with ddc_memory_lock():
-        if memory is not None:
-            # Carry inputs an older displays.json learned inline over to ddc.json
-            # before the new memory (which no longer holds them) replaces it.
-            on_disk = load_ddc_memory(load_memory())
-            if on_disk["monitors"] != _read_ddc_file()[0]:
-                write_ddc_memory(on_disk)
-            atomic_write(memory_path(), json.dumps(memory, indent=2, sort_keys=True) + "\n", 0o600)
-        if forget_fp is not None:
-            result["ddcMemory"] = _ddc_forget_locked(forget_fp)
+        result = {"ok": True, "monitorsLuaChanged": changed}
+        if memory is None and forget_fp is None:
+            return result
+        prev_mem = _read_text_in_dir(dir_fd, "displays.json") if memory is not None else None
+        mem_written = False
+        try:
+            if memory is not None:
+                # Carry inputs an older displays.json learned inline over to ddc.json
+                # before the new memory (which no longer holds them) replaces it.
+                on_disk = load_ddc_memory(load_memory(dir_fd=dir_fd), dir_fd=dir_fd)
+                if on_disk["monitors"] != _read_ddc_file(dir_fd=dir_fd)[0]:
+                    write_ddc_memory(on_disk, dir_fd=dir_fd)
+                _atomic_write_in_dir(dir_fd, "displays.json", json.dumps(memory, indent=2, sort_keys=True) + "\n", 0o600)
+                mem_written = True
+            if forget_fp is not None:
+                result["ddcMemory"] = _ddc_forget_locked(forget_fp, dir_fd=dir_fd)
+        except BaseException:
+            if mem_written:
+                try:
+                    if prev_mem is None:
+                        os.unlink("displays.json", dir_fd=dir_fd)
+                    else:
+                        _atomic_write_in_dir(dir_fd, "displays.json", prev_mem, 0o600)
+                except OSError:
+                    pass
+            if changed:
+                try:
+                    if is_dev_lua:
+                        if prev_lua is None:
+                            try:
+                                os.unlink("monitors.lua", dir_fd=dir_fd)
+                            except FileNotFoundError:
+                                pass
+                        else:
+                            _atomic_write_in_dir(dir_fd, "monitors.lua", prev_lua, 0o600)
+                    elif prev_lua is None:
+                        lua_path.unlink(missing_ok=True)
+                    else:
+                        atomic_write(lua_path, prev_lua, prev_lua_mode)
+                except OSError:
+                    pass
+            raise
     return result
 
 

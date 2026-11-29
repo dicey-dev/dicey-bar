@@ -145,3 +145,121 @@ class DevelopmentTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     dev.restore(journal, Path(directory), PLUGIN_ID)
             self.assertTrue(journal.exists())
+
+    def test_seed_dev_state_copies_production_files_without_mutating_production(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prod = base / "dicey-bar"
+            prod.mkdir(mode=0o700)
+            (prod / "displays.json").write_text('{"version":1,"monitors":{"a":{}},"layouts":{}}\n')
+            (prod / "ddc.json").write_text('{"version":1,"monitors":{"a":{"input":"0x11"}}}\n')
+            (prod / "ignored.txt").write_text("do-not-copy\n")
+            dev.seed_dev_state(base)
+            dev_dir = base / "dicey-bar-dev"
+            self.assertEqual((dev_dir / "displays.json").read_text(), (prod / "displays.json").read_text())
+            self.assertEqual((dev_dir / "ddc.json").read_text(), (prod / "ddc.json").read_text())
+            self.assertFalse((dev_dir / "ignored.txt").exists())
+            # Mutating dev copy leaves production untouched.
+            (dev_dir / "displays.json").write_text('{"version":1,"monitors":{},"layouts":{}}\n')
+            self.assertIn('"a"', (prod / "displays.json").read_text())
+            # Symlinked dev state directory is refused even when production state dir is missing.
+            victim = base / "victim"
+            victim.mkdir(mode=0o700)
+            for child in list(dev_dir.iterdir()):
+                child.unlink()
+            dev_dir.rmdir()
+            dev_dir.symlink_to(victim)
+            for child in list(prod.iterdir()):
+                child.unlink()
+            prod.rmdir()
+            with self.assertRaisesRegex(ValueError, "not private"):
+                dev.seed_dev_state(base)
+
+    def test_seed_dev_state_drops_dev_files_production_lacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "dicey-bar").mkdir(mode=0o700)
+            (base / "dicey-bar" / "displays.json").write_text("{}\n")
+            dev_dir = base / "dicey-bar-dev"
+            dev_dir.mkdir(mode=0o700)
+            (dev_dir / "ddc.json").write_text('{"monitors":{"old":{"input":"0x11"}}}\n')
+            dev.seed_dev_state(base)
+            self.assertEqual((dev_dir / "displays.json").read_text(), "{}\n")
+            self.assertFalse((dev_dir / "ddc.json").exists())
+            # No production folder at all: both dev copies go.
+            (base / "dicey-bar" / "displays.json").unlink()
+            (base / "dicey-bar").rmdir()
+            dev.seed_dev_state(base)
+            self.assertFalse((dev_dir / "displays.json").exists())
+
+    def test_seed_dev_state_skips_fifo_without_blocking(self):
+        # S4: a FIFO in production state dir must never hang seed_dev_state().
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prod = base / "dicey-bar"
+            prod.mkdir(mode=0o700)
+            os.mkfifo(prod / "displays.json")
+            (prod / "ddc.json").write_text('{"version":1,"monitors":{}}\n')
+            dev.seed_dev_state(base)
+            dev_dir = base / "dicey-bar-dev"
+            self.assertFalse((dev_dir / "displays.json").exists())
+            self.assertTrue((dev_dir / "ddc.json").is_file())
+
+    def test_restore_wakes_paused_dev_displays_before_switching_bars(self):
+        # S15: dev.restore() asks the active dev bar to wake paused displays
+        # and waits for Hyprland readback before switching back to production.
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Path(directory) / "session.json"
+            journal.write_text(json.dumps({"previous": PLUGIN_ID}))
+            active = [{"id": PLUGIN_ID + ".dev", "kinds": ["bar"], "enabled": True}]
+            seen = []
+
+            def fake_cmd(*args):
+                seen.append(args)
+                if args == ("omarchy-shell", "omarchy.monitor", "wakeDisplays"):
+                    return "woke 1"
+                if args == ("hyprctl", "monitors", "all", "-j"):
+                    return json.dumps([{"name": "eDP-1", "disabled": False, "mirrorOf": "none"},
+                                       {"name": "HDMI-A-1", "disabled": False, "mirrorOf": "none"}])
+                return ""
+
+            with patch.object(dev, "listed", return_value=active), \
+                 patch.object(dev, "command", side_effect=fake_cmd), \
+                 patch.object(dev, "rescan_until"):
+                dev.restore(journal, Path(directory), PLUGIN_ID)
+            wake_idx = seen.index(("omarchy-shell", "omarchy.monitor", "wakeDisplays"))
+            readback_idx = seen.index(("hyprctl", "monitors", "all", "-j"))
+            enable_idx = seen.index(("omarchy", "plugin", "enable", PLUGIN_ID))
+            self.assertLess(wake_idx, readback_idx)
+            self.assertLess(readback_idx, enable_idx)
+
+    def test_wake_waits_out_a_confirmation_and_refuses_while_still_paused(self):
+        clock = [0.0]
+
+        def run(statuses):
+            replies = iter(statuses)
+            seen = []
+
+            def fake_cmd(*args):
+                seen.append(args)
+                if args[-1] == "wakeStatus":
+                    return json.dumps(next(replies, statuses[-1]))
+                return "woke 1"
+
+            with patch.object(dev, "command", side_effect=fake_cmd), \
+                 patch.object(dev.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                 patch.object(dev.time, "monotonic", side_effect=lambda: clock[0]):
+                dev._wake_dev_displays()
+            return seen
+
+        settled = {"pausedCount": 0, "parkedCount": 0, "busy": False, "confirming": False}
+        confirming = {"pausedCount": 1, "parkedCount": 0, "busy": True, "confirming": True}
+        # A pending Apply confirmation is waited out, then the wake settles.
+        seen = run([confirming, confirming, settled])
+        self.assertEqual(seen.count(("omarchy-shell", "omarchy.monitor", "wakeStatus")), 3)
+        # A failed status query after a known pause is not taken as settled.
+        with self.assertRaisesRegex(RuntimeError, "still paused"):
+            run([confirming, None])
+        # Still paused past the deadline: the dev bar is not unloaded.
+        with self.assertRaisesRegex(RuntimeError, "still paused"):
+            run([{"pausedCount": 1, "parkedCount": 0, "busy": False, "confirming": False}])

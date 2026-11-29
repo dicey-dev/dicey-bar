@@ -26,11 +26,10 @@ Item {
   property var bar: null
 
   readonly property string helperPath: decodeURIComponent(String(Qt.resolvedUrl("display_ctl.py")).replace(/^(file|qs):\/\//, ""))
-  // Development deployments (`dicey.bar.dev`) skip automatic startup/hotplug
-  // reconcile and polling so starting dev mode never mutates real displays
-  // unasked (set DICEY_BAR_DEV_AUTO=1 in the shell environment to test it live).
+  // Dev mode runs live display reconciliation and auto-pause normally against
+  // isolated ~/.local/state/dicey-bar-dev/, but suppresses automatic writes to
+  // shared OS-wide config (e.g. omarchy-display-text-size).
   readonly property bool isDevInstance: String(Qt.resolvedUrl(".")).indexOf("dicey.bar.dev") !== -1
-    && Quickshell.env("DICEY_BAR_DEV_AUTO") !== "1"
 
   property var monitors: []
   property var memory: ({})
@@ -132,6 +131,7 @@ Item {
   // rollbacks ahead of queued refreshes or night-light updates.
   property var jobs: []
   property var currentJob: null
+  property bool helperExited: false
   property var refreshWaiters: []
   property bool refreshQueued: false
 
@@ -150,10 +150,11 @@ Item {
     var job = jobs[0]
     jobs = jobs.slice(1)
     currentJob = job
+    helperExited = false
     helper.command = ["python3", "-I", service.helperPath].concat(job.args)
     helper.stdinEnabled = job.input !== undefined && job.input !== null
     helper.running = true
-    if (!helper.running) {
+    if (!helper.running && service.currentJob === job) {
       // Spawn failed synchronously without firing onExited; never wedge queue.
       service.currentJob = null
       if (job && job.done) job.done(1, null, "Failed to start display helper")
@@ -172,7 +173,17 @@ Item {
         helper.stdinEnabled = false
       }
     }
+    onRunningChanged: {
+      if (!running && service.currentJob && !service.helperExited) {
+        // Asynchronous spawn failure: release queue instead of wedging forever.
+        var failed = service.currentJob
+        service.currentJob = null
+        if (failed && failed.done) failed.done(1, null, "Failed to start display helper")
+        Qt.callLater(service.pump)
+      }
+    }
     onExited: function(exitCode) {
+      service.helperExited = true
       var job = service.currentJob
       service.currentJob = null
       var data = null
@@ -211,13 +222,17 @@ Item {
             if (service.monitors[p] && service.monitors[p].name) previousNames[service.monitors[p].name] = true
         }
         service.monitors = data.monitors
-        var dpms = {}
-        for (var d = 0; d < data.monitors.length; d++) {
-          var dm = data.monitors[d]
-          if (dm && dm.name && dm.disabled !== true) dpms[dm.name] = dm.dpmsStatus !== false
+        var refreshDpmsAt = (typeof data.dpmsAtMs === "number" && data.dpmsAtMs > 0) ? data.dpmsAtMs : 0
+        if (!refreshDpmsAt || refreshDpmsAt >= service.lastDpmsAtMs) {
+          if (refreshDpmsAt > service.lastDpmsAtMs) service.lastDpmsAtMs = refreshDpmsAt
+          var dpms = {}
+          for (var d = 0; d < data.monitors.length; d++) {
+            var dm = data.monitors[d]
+            if (dm && dm.name && dm.disabled !== true) dpms[dm.name] = dm.dpmsStatus !== false
+          }
+          service.liveDpms = dpms
+          service.liveGlobalIdle = Model.ddcGlobalIdle(data.monitors)
         }
-        service.liveDpms = dpms
-        service.liveGlobalIdle = Model.ddcGlobalIdle(data.monitors)
         var pruned = Model.pruneAppliedParks(service.appliedParks, data.monitors)
         if (pruned.changed) service.appliedParks = pruned.parks
         service.memory = Model.normalizeMemory(data.memory)
@@ -434,33 +449,43 @@ Item {
   property bool ddcPollStreamDone: false
   property int ddcPollExitCode: 0
   property string ddcPollText: ""
+  property double ddcPollStartedAt: 0
 
-  function pollInputs() {
-    if (isDevInstance || !loaded || !Model.hasMemory(memory)) return
-    if (confirming || applyInFlight || persistInFlight || revertInFlight || brightnessBusy || ddcPollBusy || ddcPollProc.running) return
-    var now = Date.now()
-    var pollable = ddcPollableMap()
-    var held = Model.ddcHold(ddcStates, pollable, now)
-    if (held.changed) ddcStates = held.states
-    // While idle every monitor is still asked at its pace: the helper reads
-    // no bus then, and its answer is how the end of the idle is noticed.
-    var duePollable = pollable
-    if (liveGlobalIdle) {
-      duePollable = {}
-      for (var fp in ddcStates) duePollable[fp] = true
+  property var scdcPollTargets: []
+  property bool scdcPollBusy: false
+  property bool scdcPollExited: false
+  property bool scdcPollStreamDone: false
+  property int scdcPollExitCode: 0
+  property string scdcPollText: ""
+  property int scdcPollStartEpoch: 0
+  property double scdcPollStartedAt: 0
+  // Helper monotonic time of the newest power-state snapshot taken in.
+  property double lastDpmsAtMs: 0
+
+  function startScdcPoll(targets, now) {
+    scdcPollTargets = targets
+    scdcPollStartEpoch = ddcPollEpoch
+    scdcPollStartedAt = now
+    scdcPollBusy = true
+    scdcPollExited = false
+    scdcPollStreamDone = false
+    scdcPollExitCode = 0
+    scdcPollText = ""
+    scdcPollProc.command = ["python3", "-I", service.helperPath, "ddc-read"]
+      .concat(Model.ddcReadArgs(targets, ddcStates))
+    scdcPollProc.running = true
+    if (!scdcPollProc.running && scdcPollBusy) {
+      scdcPollTargets = []
+      scdcPollBusy = false
+      pumpBrightness()
+      flushBrightnessIdleWaiters()
     }
-    var due = Model.ddcDue(ddcStates, duePollable, now)
-    var targets = []
-    for (var i = 0; i < due.length; i++) {
-      var st = ddcStates[due[i]]
-      if (!st || !st.connector) continue
-      targets.push({ fp: due[i], name: st.connector, mode: String(st.mode || "") })
-    }
-    // Nothing due, but a DPMS wake is awaited (idle, or one monitor asleep on
-    // its own): a power-state-only read (no connector, no I2C) notices it.
-    if (!targets.length && !Model.ddcNeedsDpmsProbe(ddcStates, liveDpms, liveGlobalIdle)) return
+  }
+
+  function startDdcPoll(targets, now) {
     ddcPollTargets = targets
     ddcPollStartEpoch = ddcPollEpoch
+    ddcPollStartedAt = now
     ddcPollBusy = true
     ddcPollExited = false
     ddcPollStreamDone = false
@@ -472,11 +497,53 @@ Item {
     ddcPollProc.command = ["python3", "-I", service.helperPath, "ddc-read"]
       .concat(Model.ddcReadArgs(targets, ddcStates))
     ddcPollProc.running = true
-    if (!ddcPollProc.running) {
+    if (!ddcPollProc.running && ddcPollBusy) {
       ddcPollTargets = []
       ddcPollBusy = false
       pumpBrightness()
+      flushBrightnessIdleWaiters()
     }
+  }
+
+  function pollInputs() {
+    if (!loaded || !Model.hasMemory(memory)) return
+    if (confirming || applyInFlight || persistInFlight || revertInFlight || brightnessBusy) return
+    var scdcFree = !scdcPollBusy && !scdcPollProc.running
+    var ddcFree = !ddcPollBusy && !ddcPollProc.running
+    if (!scdcFree && !ddcFree) return
+    var now = Date.now()
+    var pollable = ddcPollableMap()
+    var held = Model.ddcHold(ddcStates, pollable, now)
+    if (held.changed) ddcStates = held.states
+    // While idle every monitor is still asked at its pace: the helper reads
+    // no bus then, and a single power-state probe notices the end of idle.
+    if (liveGlobalIdle) {
+      if (!scdcFree || !ddcFree) return
+      var idlePollable = {}
+      for (var fp in ddcStates) idlePollable[fp] = true
+      var idleDue = Model.ddcDue(ddcStates, idlePollable, now)
+      if (!idleDue.length && !Model.ddcNeedsDpmsProbe(ddcStates, liveDpms, liveGlobalIdle)) return
+      startDdcPoll([], now)
+      return
+    }
+    var due = Model.ddcDue(ddcStates, pollable, now)
+    var scdcTargets = []
+    var ddcTargets = []
+    for (var i = 0; i < due.length; i++) {
+      var st = ddcStates[due[i]]
+      if (!st || !st.connector) continue
+      var item = { fp: due[i], name: st.connector, mode: String(st.mode || "") }
+      if (item.mode === "scdc") scdcTargets.push(item)
+      else ddcTargets.push(item)
+    }
+    // Settled Tier 1 SCDC (<1ms read-only) runs on its own Process so a slow
+    // 4 s VCP/DDC read on another monitor never stalls a 2 s SCDC tick.
+    if (scdcFree && scdcTargets.length) startScdcPoll(scdcTargets, now)
+    // Nothing due, but a DPMS wake is awaited (one monitor asleep on its own):
+    // a power-state-only read (no connector, no I2C) notices it.
+    var needsDpmsProbe = !ddcTargets.length && !scdcTargets.length && !scdcPollBusy && !scdcPollProc.running
+      && Model.ddcNeedsDpmsProbe(ddcStates, liveDpms, liveGlobalIdle)
+    if (ddcFree && (ddcTargets.length || needsDpmsProbe)) startDdcPoll(ddcTargets, now)
   }
 
   function finishDdcPoll() {
@@ -484,12 +551,33 @@ Item {
     var exitCode = ddcPollExitCode
     var rawText = ddcPollText
     var targets = ddcPollTargets
+    var startEpoch = ddcPollStartEpoch
+    var startedAt = ddcPollStartedAt
     ddcPollTargets = []
     ddcPollBusy = false
     ddcPollExited = false
     ddcPollStreamDone = false
     ddcPollText = ""
-    var stale = ddcPollStartEpoch !== ddcPollEpoch
+    finishPollBatch(exitCode, rawText, targets, startEpoch, startedAt)
+  }
+
+  function finishScdcPoll() {
+    if (!scdcPollBusy || !scdcPollExited || !scdcPollStreamDone) return
+    var exitCode = scdcPollExitCode
+    var rawText = scdcPollText
+    var targets = scdcPollTargets
+    var startEpoch = scdcPollStartEpoch
+    var startedAt = scdcPollStartedAt
+    scdcPollTargets = []
+    scdcPollBusy = false
+    scdcPollExited = false
+    scdcPollStreamDone = false
+    scdcPollText = ""
+    finishPollBatch(exitCode, rawText, targets, startEpoch, startedAt)
+  }
+
+  function finishPollBatch(exitCode, rawText, targets, startEpoch, startedAt) {
+    var stale = startEpoch !== ddcPollEpoch
       || confirming || applyInFlight || persistInFlight
       || revertInFlight || !Model.hasMemory(memory)
     var data = null
@@ -502,14 +590,21 @@ Item {
     // Hyprland's power state unknown: the helper read nothing, and unknown
     // is never taken for awake (or for a failed read).
     var known = good && data.dpmsKnown !== false
+    // Reject out-of-order DPMS snapshots when a slow DDC read finishes after a
+    // newer SCDC read or refresh has already observed idle or DPMS-off.
+    var dpmsFresh = true
+    if (known && typeof data.dpmsAtMs === "number" && data.dpmsAtMs > 0) {
+      if (data.dpmsAtMs < lastDpmsAtMs) dpmsFresh = false
+      else lastDpmsAtMs = data.dpmsAtMs
+    }
     var wasIdle = liveGlobalIdle
-    if (known && data.dpms && typeof data.dpms === "object") {
+    if (known && dpmsFresh && data.dpms && typeof data.dpms === "object") {
       var dpms = {}
       for (var k in liveDpms) dpms[k] = liveDpms[k]
       for (var n in data.dpms) dpms[n] = data.dpms[n] !== false
       liveDpms = dpms
     }
-    if (known && typeof data.globalIdle === "boolean") liveGlobalIdle = data.globalIdle
+    if (known && dpmsFresh && typeof data.globalIdle === "boolean") liveGlobalIdle = data.globalIdle
     var resumed = good && checkSuspendClock(data.suspendMs, Date.now())
     if (resumed) {
       if (reconcilePending && !liveGlobalIdle) refresh(function(ok) { if (ok) service.reconcile(true) })
@@ -533,7 +628,7 @@ Item {
       if (syncHeld.changed) ddcStates = syncHeld.states
       // A failed read is never dropped: it counts as ambiguous, so a paused
       // monitor still fails open and a pause streak is broken.
-      observeReadings(targets, good ? data.readings : Model.ddcFailedReadings(targets))
+      observeReadings(targets, good ? data.readings : Model.ddcFailedReadings(targets), startedAt)
     }
     pumpBrightness()
     flushBrightnessIdleWaiters()
@@ -554,6 +649,15 @@ Item {
         service.finishDdcPoll()
       }
     }
+    onRunningChanged: {
+      if (!running && service.ddcPollBusy && !service.ddcPollExited) {
+        // Asynchronous spawn failure: unblock polling and brightness queue.
+        service.ddcPollExitCode = 1
+        service.ddcPollExited = true
+        service.ddcPollStreamDone = true
+        service.finishDdcPoll()
+      }
+    }
     onExited: function(exitCode) {
       service.ddcPollExitCode = exitCode
       service.ddcPollExited = true
@@ -561,9 +665,39 @@ Item {
     }
   }
 
-  function observeReadings(targets, readings) {
+  // Independent lightweight Process for settled Tier 1 HDMI SCDC (<1ms) so a
+  // slow DDC/VCP read in ddcPollProc never delays a 2 s SCDC tick.
+  Process {
+    id: scdcPollProc
+    stdout: StdioCollector {
+      id: scdcPollOut
+      waitForEnd: true
+      onStreamFinished: {
+        service.scdcPollText = String(scdcPollOut.text || "")
+        service.scdcPollStreamDone = true
+        service.finishScdcPoll()
+      }
+    }
+    onRunningChanged: {
+      if (!running && service.scdcPollBusy && !service.scdcPollExited) {
+        service.scdcPollExitCode = 1
+        service.scdcPollExited = true
+        service.scdcPollStreamDone = true
+        service.finishScdcPoll()
+      }
+    }
+    onExited: function(exitCode) {
+      service.scdcPollExitCode = exitCode
+      service.scdcPollExited = true
+      service.finishScdcPoll()
+    }
+  }
+
+  function observeReadings(targets, readings, startedAt) {
     var now = Date.now()
+    var pollAt = startedAt > 0 && startedAt <= now ? startedAt : now
     var plan = unpausedPlan()
+    var pollableNow = ddcPollableMap()
     var states = ddcStates
     var offChanged = false
     var learns = []
@@ -571,9 +705,11 @@ Item {
       var t = targets[i]
       var st = states[t.fp]
       if (!st || st.connector !== t.name) continue
+      if (st.state !== "PAUSED" && !pollableNow[t.fp]) continue
       var reading = readings[t.name] || { status: "ambiguous" }
       var res = Model.ddcObserve(states, t.fp, reading, {
         now: now,
+        pollAt: pollAt,
         savedL: Model.ddcSavedInput(ddcMemory, t.fp, t.name),
         canPause: Model.ddcCanPause(plan, t.fp, lidClosed, Model.ddcOffMap(states), liveMonitors, appliedParks)
       })
@@ -628,6 +764,111 @@ Item {
     return count
   }
 
+  function wakeStatusJson() {
+    var paused = 0
+    for (var fp in ddcStates) {
+      if (ddcStates[fp] && ddcStates[fp].state === "PAUSED") paused++
+    }
+    var parked = 0
+    for (var i = 0; i < livePlan.length; i++) {
+      var o = livePlan[i]
+      if (o && ((o.autoOff && o.offReason === "input") || Model.cleanMirrorOf(o.parkMirrorOf))) parked++
+    }
+    return JSON.stringify({
+      pausedCount: paused,
+      parkedCount: parked,
+      confirming: confirming,
+      busy: confirming || applyInFlight || persistInFlight || revertInFlight || reconcileInFlight || wakePending || reconcilePending
+    })
+  }
+
+  property var panelWidgets: []
+
+  function registerWidget(widget) {
+    if (!widget) return
+    if (panelWidgets.indexOf(widget) !== -1) return
+    panelWidgets = panelWidgets.concat([widget])
+  }
+
+  function unregisterWidget(widget) {
+    if (!widget) return
+    panelWidgets = panelWidgets.filter(function(w) { return w && w !== widget })
+  }
+
+  function focusedOutputName() {
+    for (var i = 0; i < liveMonitors.length; i++)
+      if (liveMonitors[i] && liveMonitors[i].focused) return String(liveMonitors[i].name || "")
+    var w = preferredWidget()
+    if (w && w.current && w.current.name) return String(w.current.name)
+    for (var j = 0; j < liveMonitors.length; j++)
+      if (liveMonitors[j] && liveMonitors[j].disabled !== true && liveMonitors[j].name) return String(liveMonitors[j].name)
+    return ""
+  }
+
+  function preferredWidget() {
+    var liveWidgets = panelWidgets.filter(function(w) { return !!w })
+    if (!liveWidgets.length) return null
+    for (var i = 0; i < liveWidgets.length; i++)
+      if (liveWidgets[i].opened) return liveWidgets[i]
+    var focused = ""
+    for (var m = 0; m < liveMonitors.length; m++)
+      if (liveMonitors[m] && liveMonitors[m].focused) { focused = String(liveMonitors[m].name || ""); break }
+    if (focused) {
+      for (var j = 0; j < liveWidgets.length; j++)
+        if (liveWidgets[j].hostScreenName === focused) return liveWidgets[j]
+    }
+    return liveWidgets[0]
+  }
+
+  // Service-owned `omarchy.monitor` IPC so brightness hotkeys, `wakeDisplays`,
+  // and `wakeStatus` stay registered once per bar even across multiple screens
+  // or when the `dicey.displays` bar widget is removed from the bar layout.
+  ShellIpc {
+    target: "omarchy.monitor"
+
+    function brightness(percent: string): string {
+      var val = Number(percent)
+      var target = service.focusedOutputName()
+      if (!target || !isFinite(val)) return "error invalid brightness"
+      var clamped = Math.max(1, Math.min(100, Math.round(val)))
+      service.enqueueBrightness(target, clamped)
+      for (var i = 0; i < service.panelWidgets.length; i++) {
+        var w = service.panelWidgets[i]
+        if (w && w.opened && w.current && w.current.name === target)
+          w.brightness = clamped
+      }
+      return "got " + clamped
+    }
+
+    function state(): string {
+      var w = service.preferredWidget()
+      var focused = service.focusedOutputName()
+      var livePct = focused && Object.prototype.hasOwnProperty.call(service.liveBrightness, focused)
+        ? Number(service.liveBrightness[focused]) : 0
+      return JSON.stringify({
+        brightness: w ? w.brightness : livePct,
+        brightnessAvailable: w ? w.brightnessAvailable : livePct > 0,
+        focusedMonitor: focused,
+        scale: w && w.current ? String(w.current.scale) : "",
+        displays: service.liveMonitors
+      })
+    }
+
+    function wakeDisplays(): string {
+      return "woke " + service.wakeAllDisplays()
+    }
+
+    function wakeStatus(): string {
+      return service.wakeStatusJson()
+    }
+
+    function open() { var w = service.preferredWidget(); if (w) w.open() }
+    function close() { var w = service.preferredWidget(); if (w) w.close() }
+    function toggle() { var w = service.preferredWidget(); if (w) w.toggle() }
+    function show() { var w = service.preferredWidget(); if (w) w.open() }
+    function hide() { var w = service.preferredWidget(); if (w) w.close() }
+  }
+
   // Read-only status for the panel: { state, mode, code, pausedCode, label, pausedLabel, text }.
   function ddcStatusFor(fp) {
     var st = fp ? ddcStates[fp] : null
@@ -649,7 +890,7 @@ Item {
     id: ddcTimer
     interval: Math.max(1000, Model.ddcPollInterval(service.ddcStates, 0, service.liveDpms, service.liveGlobalIdle) || 5000)
     repeat: true
-    running: !service.isDevInstance
+    running: true
     onTriggered: {
       if (service.reconcilePending && !service.reconcileInFlight && !service.liveGlobalIdle
           && !service.confirming && !service.applyInFlight && !service.persistInFlight && !service.revertInFlight)
@@ -683,6 +924,7 @@ Item {
   }
 
   function applyTextSize(px) {
+    if (isDevInstance) return
     var clean = Model.cleanTextSize(px)
     if (clean === null) return
     if (textSizeProc.running) {
@@ -756,7 +998,9 @@ Item {
 
   function pumpBrightness() {
     // DDC/CI brightness and input reads share the monitor's I2C bus.
-    if (brightnessProc.running || brightnessQueue.length === 0 || ddcPollBusy || ddcPollProc.running) return
+    if (brightnessProc.running || brightnessQueue.length === 0
+        || ddcPollBusy || ddcPollProc.running
+        || scdcPollBusy || scdcPollProc.running) return
     var next = brightnessQueue[0]
     brightnessQueue = brightnessQueue.slice(1)
     activeBrightnessJob = next
@@ -855,9 +1099,11 @@ Item {
       }
     }
     var mem = savedMemory || memory
-    var textSize = Model.layoutTextSize(mem, plan)
-    if (textSize !== null && textSize !== Style.font.baseSize) {
-      applyTextSize(textSize)
+    if (!isDevInstance) {
+      var textSize = Model.layoutTextSize(mem, plan)
+      if (textSize !== null && textSize !== Style.font.baseSize) {
+        applyTextSize(textSize)
+      }
     }
     if (restoreSavedPrefs) {
       var savedNl = Model.layoutNightLight(mem, plan)
@@ -972,7 +1218,7 @@ Item {
   // can never race a panel preview or Forget on disk. Hotplug and startup
   // reconciles (no argument) also persist the layout for the new set.
   function reconcile(liveOnly) {
-    if (isDevInstance || !loaded || !Model.hasMemory(memory) || monitors.length === 0) return
+    if (!loaded || !Model.hasMemory(memory) || monitors.length === 0) return
     if (liveOnly !== true) reconcileNeedsPersist = true
     if (confirming || applyInFlight || persistInFlight || revertInFlight || reconcileInFlight || liveGlobalIdle) {
       // Picked up again once the panel's change has finished or DPMS wakes.
@@ -1107,7 +1353,7 @@ Item {
         confirmTimer.restart()
         service.refresh()
       } else {
-        service.commit(plan, opts)
+        service.commit(plan, opts, before, revertSnapshot || null)
       }
     })
   }
@@ -1124,7 +1370,7 @@ Item {
     }
   }
 
-  function commit(plan, options) {
+  function commit(plan, options, rollbackPlan, rollbackPrefs) {
     // Recompute against the latest memory at commit time so any concurrent
     // changes aren't lost.
     var nextMemory = Model.remember(memory, plan, new Date().toISOString(), options)
@@ -1136,14 +1382,31 @@ Item {
     run(["persist"], JSON.stringify({ plan: filePlan, memory: nextMemory }), function(code, data, stderr) {
       service.persistInFlight = false
       if (code === 0) {
+        service.revertPlan = null
+        service.revertPrefs = null
         service.memory = nextMemory
         service.lastError = ""
         service.applyMonitorPreferences(plan, nextMemory, false)
         service.panelApplyCommitted()
-      } else {
-        service.lastError = service.errorText(data, stderr)
+        service.refresh()
+        return
       }
-      service.refresh()
+      service.lastError = service.errorText(data, stderr)
+      service.revertPlan = null
+      service.revertPrefs = null
+      service.restorePreviewPrefs(rollbackPrefs)
+      service.panelApplyReverted(rollbackPrefs)
+      if (rollbackPlan) {
+        service.revertInFlight = true
+        service.noteAppliedParks(rollbackPlan)
+        service.runFront(["revert"], JSON.stringify(rollbackPlan), function() {
+          service.revertInFlight = false
+          service.noteAppliedParks(rollbackPlan)
+          service.refresh()
+        })
+      } else {
+        service.refresh()
+      }
     })
   }
 
@@ -1152,10 +1415,14 @@ Item {
     confirmTimer.stop()
     confirming = false
     var pending = pendingCommit
+    var previous = revertPlan
+    var snap = revertPrefs
     pendingCommit = null
-    revertPlan = null
-    revertPrefs = null
-    if (pending) commit(pending.plan, pending.options)
+    if (pending) commit(pending.plan, pending.options, previous, snap)
+    else {
+      revertPlan = null
+      revertPrefs = null
+    }
   }
 
   function revert() {
