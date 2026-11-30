@@ -2273,6 +2273,41 @@ TestCase {
         compare(Model.pruneAppliedParks(kept.parks, newLive).parks, {})
     }
 
+    function test_applied_parks_survive_hpd_bounce_and_never_become_user_mirror() {
+        var initial = Model.derive([laptop(), benq()], {}, {})
+        var mem = Model.remember({}, initial, "t1")
+        var parks = { "HDMI-A-1": ["eDP-1"] }
+        // Monitor disappears at t=1000 (HDMI HPD bounce); refresh at t=3000 (< 8s) keeps park ownership.
+        var removedAt = { "HDMI-A-1": 1000 }
+        var duringBounce = Model.pruneAppliedParks(parks, [laptop()], removedAt, 3000)
+        compare(duringBounce.parks, { "HDMI-A-1": ["eDP-1"] })
+        compare(duringBounce.changed, false)
+        // Monitor bounces back at t=3500 with Hyprland's cached mirror rule still live.
+        var bouncedBenq = benq()
+        bouncedBenq.mirrorOf = "eDP-1"
+        var afterBounce = Model.pruneAppliedParks(duringBounce.parks, [laptop(), bouncedBenq], removedAt, 3500)
+        compare(afterBounce.parks, { "HDMI-A-1": ["eDP-1"] })
+        // Recognized as a bar park (mirrorOf=""), NOT a user mirror; stale park triggers unpark.
+        var livePlan = Model.planFromLive([laptop(), bouncedBenq], mem, {}, {}, afterBounce.parks)
+        compare([byName(livePlan, "HDMI-A-1").mirrorOf, byName(livePlan, "HDMI-A-1").parkMirrorOf], ["", "eDP-1"])
+        var desired = Model.derive([laptop(), bouncedBenq], mem, {}, {}, afterBounce.parks)
+        compare(byName(desired, "HDMI-A-1").mirrorOf, "")
+        verify(Model.parkedMirrorsStale(desired, livePlan))
+        // Even if Apply runs before reconcile finishes, the saved layout never becomes a mirror.
+        var saved = Model.remember(mem, livePlan, "t2")
+        for (var lk in saved.layouts) {
+            var entry = saved.layouts[lk].outputs[byName(livePlan, "HDMI-A-1").fp]
+            verify(!entry || (entry.mirrorOf === undefined && entry.mirrorTargetFp === undefined))
+        }
+        // A genuine unplug (>= 8s absent) drops the park so a later user mirror is respected.
+        var realUnplug = Model.pruneAppliedParks(parks, [laptop()], removedAt, 10000)
+        compare(realUnplug.parks, {})
+        compare(realUnplug.changed, true)
+        // mergeAppliedParks unions targets without duplicating.
+        compare(Model.mergeAppliedParks({ "HDMI-A-1": ["eDP-1"] }, { "HDMI-A-1": ["eDP-1", "DP-3"] }),
+                { "HDMI-A-1": ["eDP-1", "DP-3"] })
+    }
+
     function test_dpms_probe_runs_while_one_monitor_sleeps_on_its_own() {
         var watching = scdcWatching("HDMI-A-1").state
         var snoozed = Model.ddcFresh("DP-3", 0, false)

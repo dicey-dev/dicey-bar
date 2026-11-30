@@ -170,6 +170,198 @@ def _bus_lock_dir() -> Path:
     return state_dir()
 
 
+PARKS_HPD_GRACE_S = 8.0
+PARKS_APPLY_GRACE_S = 10.0
+
+
+def runtime_parks_dir() -> Path:
+    """Private per-boot runtime directory for live mirror-park ownership so
+    shell reloads and brief HPD bounces never mistake a bar-owned park for a
+    user mirror. Cleared automatically on reboot via XDG_RUNTIME_DIR."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    folder = "dicey-bar-dev" if IS_DEV else "dicey-bar"
+    if runtime:
+        return Path(runtime) / folder
+    return state_dir()
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _parse_runtime_parks(raw_text: str, boot: str) -> dict:
+    if not raw_text:
+        return {}
+    try:
+        data = json.loads(raw_text)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    saved_boot = str(data.get("bootId") or "")
+    if boot and saved_boot and saved_boot != boot:
+        return {}
+    entries = data.get("parks")
+    if not isinstance(entries, dict):
+        return {}
+    out = {}
+    for name, item in entries.items():
+        if not isinstance(name, str) or not CONNECTOR_RE.fullmatch(name):
+            continue
+        if not isinstance(item, dict):
+            continue
+        raw_targets = item.get("targets")
+        if not isinstance(raw_targets, list):
+            continue
+        targets = []
+        for t in raw_targets:
+            if isinstance(t, str) and CONNECTOR_RE.fullmatch(t) and t != name and t not in targets:
+                targets.append(t)
+        if not targets:
+            continue
+        updated = item.get("updatedAt")
+        absent = item.get("absentAt")
+        out[name] = {
+            "targets": targets,
+            "updatedAt": float(updated) if isinstance(updated, (int, float)) and updated >= 0 else 0.0,
+            "absentAt": float(absent) if isinstance(absent, (int, float)) and absent >= 0 else None,
+        }
+    return out
+
+
+def _write_runtime_parks_in_dir(dir_fd: int, parks: dict, boot: str) -> None:
+    if not parks:
+        try:
+            os.unlink("parks.json", dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        return
+    payload = json.dumps({"version": 1, "bootId": boot, "parks": parks}, indent=2, sort_keys=True) + "\n"
+    _atomic_write_in_dir(dir_fd, "parks.json", payload, 0o600)
+
+
+@contextlib.contextmanager
+def _runtime_parks_lock():
+    with _open_private_dir(runtime_parks_dir()) as dir_fd:
+        fd = os.open(".parks.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("parks.json lock is not a regular file")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield dir_fd
+        finally:
+            os.close(fd)
+
+
+def _has_runtime_parks_file() -> bool:
+    parks_dir = runtime_parks_dir()
+    try:
+        dir_fd = os.open(parks_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(dir_fd)
+        if info.st_uid != os.getuid() or (info.st_mode & 0o022):
+            return False
+        os.lstat("parks.json", dir_fd=dir_fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(dir_fd)
+
+
+def _record_runtime_parks(outputs: list, *, post_success: bool = False) -> None:
+    """Best-effort update of live mirror-park ownership in runtime_parks_dir()."""
+    if not outputs:
+        return
+    settled = [_settle_pending_mirror_pause(dict(o, pauseMode=o.get("pauseMode") or "")) for o in outputs]
+    sets_park = any(o["autoOff"] and o["offReason"] == "input" and bool(o.get("parkMirrorOf")) for o in settled)
+    has_relevant = sets_park or any(bool(o.get("mirrorOf")) or post_success for o in settled)
+    if not has_relevant:
+        return
+    if not sets_park and not _has_runtime_parks_file():
+        return
+    try:
+        boot = _boot_id()
+        now = time.monotonic()
+        with _runtime_parks_lock() as dir_fd:
+            parks = _parse_runtime_parks(_read_text_in_dir(dir_fd, "parks.json"), boot)
+            before = json.dumps(parks, sort_keys=True)
+            for o in settled:
+                name = o["name"]
+                park = o["parkMirrorOf"] if (o["autoOff"] and o["offReason"] == "input" and o.get("parkMirrorOf")) else ""
+                if park:
+                    entry = parks.get(name) or {"targets": [], "updatedAt": now, "absentAt": None}
+                    if park not in entry["targets"]:
+                        entry["targets"].append(park)
+                    entry["updatedAt"] = now
+                    entry["absentAt"] = None
+                    parks[name] = entry
+                elif o.get("mirrorOf"):
+                    # Explicit user mirror: strip this target from bar-owned parks.
+                    if name in parks:
+                        rem = [t for t in parks[name]["targets"] if t != o["mirrorOf"]]
+                        if rem:
+                            parks[name]["targets"] = rem
+                        else:
+                            del parks[name]
+                elif post_success:
+                    # Clean unpark or user disable succeeded: clear ownership.
+                    parks.pop(name, None)
+            if json.dumps(parks, sort_keys=True) != before:
+                _write_runtime_parks_in_dir(dir_fd, parks, boot)
+    except (OSError, ValueError):
+        pass
+
+
+def sync_runtime_parks(live_monitors: list) -> dict:
+    """Return active bar-owned mirror-parks `{connector: [target, ...]}` and
+    prune entries whose monitor returned unmirrored/user-mirrored or stayed
+    unplugged past the HPD bounce window."""
+    if not _has_runtime_parks_file():
+        return {}
+    try:
+        boot = _boot_id()
+        now = time.monotonic()
+        live_by_name = {str(m.get("name") or ""): m for m in (live_monitors or []) if m and m.get("name")}
+        with _runtime_parks_lock() as dir_fd:
+            raw = _read_text_in_dir(dir_fd, "parks.json")
+            parks = _parse_runtime_parks(raw, boot)
+            if not parks:
+                if raw is not None:
+                    _write_runtime_parks_in_dir(dir_fd, {}, boot)
+                return {}
+            before = json.dumps(parks, sort_keys=True)
+            kept = {}
+            for name, entry in parks.items():
+                targets = entry["targets"]
+                updated = entry["updatedAt"]
+                if updated > now:
+                    updated = 0.0
+                lm = live_by_name.get(name)
+                if lm is not None:
+                    cur = "" if lm.get("disabled") else _live_mirror_of(lm)
+                    if cur and cur in targets:
+                        kept[name] = {"targets": [cur], "updatedAt": updated, "absentAt": None}
+                    elif not cur and not lm.get("disabled") and (now - updated) < PARKS_APPLY_GRACE_S:
+                        kept[name] = {"targets": targets, "updatedAt": updated, "absentAt": None}
+                else:
+                    absent_at = entry["absentAt"]
+                    if absent_at is None or absent_at > now:
+                        kept[name] = {"targets": targets, "updatedAt": updated, "absentAt": now}
+                    elif (now - absent_at) < PARKS_HPD_GRACE_S:
+                        kept[name] = {"targets": targets, "updatedAt": updated, "absentAt": absent_at}
+            if json.dumps(kept, sort_keys=True) != before:
+                _write_runtime_parks_in_dir(dir_fd, kept, boot)
+            return {name: list(entry["targets"]) for name, entry in kept.items()}
+    except (OSError, ValueError):
+        return {}
+
+
 def _atomic_write_in_dir(dir_fd: int, filename: str, text: str, mode: int = 0o600) -> None:
     """Atomically write `filename` inside a verified open directory fd,
     refusing to overwrite a symlink target."""
@@ -899,6 +1091,7 @@ def state() -> dict:
     return {
         "monitors": monitors,
         "dpmsAtMs": dpms_at_ms,
+        "appliedParks": sync_runtime_parks(monitors),
         "lidClosed": lid_closed(),
         "nightLight": nightlight_state(),
         "memory": mem,
@@ -1019,6 +1212,7 @@ def apply(outputs: list) -> dict:
     lua = live_lua(outputs)
     errors = []
     if lua:
+        _record_runtime_parks(outputs, post_success=False)
         try:
             pre_live = connected_monitors()
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -1044,6 +1238,8 @@ def apply(outputs: list) -> dict:
         except (OSError, subprocess.SubprocessError) as exc:
             errors.append(f"hyprctl eval failed: {exc}")
     errors.extend(_verify_some_display_enabled(outputs))
+    if not errors:
+        _record_runtime_parks(outputs, post_success=True)
     return {"ok": not errors, "errors": errors, "fallbacks": fallbacks(outputs)}
 
 

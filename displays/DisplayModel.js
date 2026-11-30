@@ -1384,7 +1384,8 @@ function outputMatchesLive(output, live) {
 }
 
 // True when a mirror-park in `plan` or `livePlan` is out of step with the other
-// (its target went away or changed, or a park can no longer be kept), so the
+// (its target went away or changed, a park can no longer be kept, or a monitor
+// is still parked live after a wake, HPD bounce, or shell reload), so the
 // service reconciles to re-park or wake it.
 function parkedMirrorsStale(plan, livePlan) {
   var list = Array.isArray(plan) ? plan : []
@@ -1392,7 +1393,8 @@ function parkedMirrorsStale(plan, livePlan) {
   for (var i = 0; i < list.length; i++) {
     var live = null
     for (var j = 0; j < liveList.length; j++) if (liveList[j] && liveList[j].name === list[i].name) live = liveList[j]
-    if (!isParked(list[i]) && !isParked(live)) continue
+    var liveHasPark = !!live && !!cleanMirrorOf(live.parkMirrorOf)
+    if (!isParked(list[i]) && !isParked(live) && !liveHasPark) continue
     if (!outputMatchesLive(list[i], live)) return true
   }
   return false
@@ -2235,20 +2237,61 @@ function recordAppliedParks(parks, plan) {
   return next
 }
 
-// Narrows `parks` to what Hyprland (`monitors`) shows: an output gone, off,
-// or not mirroring is dropped; one mirroring a target the bar applied keeps
-// exactly that target; one mirroring anything else is the user's and is
-// dropped. Returns { parks, changed }.
-function pruneAppliedParks(parks, monitors) {
+// Unions two `appliedParks` maps (`{ connector: [target, ...] }`), used when
+// seeding runtime park ownership from `display_ctl.py state` on shell startup.
+function mergeAppliedParks(base, extra) {
+  var out = {}
+  var sources = [base, extra]
+  for (var s = 0; s < sources.length; s++) {
+    var src = sources[s]
+    if (!src || typeof src !== "object") continue
+    for (var name in src) {
+      var cleanName = clean(name)
+      if (!cleanName) continue
+      var targets = appliedParkTargets(src, cleanName)
+      if (!targets.length) continue
+      var cur = out[cleanName] ? out[cleanName].slice() : []
+      for (var i = 0; i < targets.length; i++) {
+        if (cur.indexOf(targets[i]) === -1) cur.push(targets[i])
+      }
+      if (cur.length) out[cleanName] = cur
+    }
+  }
+  return out
+}
+
+// Narrows `parks` to what Hyprland (`monitors`) shows: an output off or not
+// mirroring is dropped; one mirroring a target the bar applied keeps exactly
+// that target; one mirroring anything else is the user's and is dropped. When
+// `removedAt` and `now` are given, a connector momentarily absent during an
+// HPD bounce (< DDC_HPD_BOUNCE_MS) retains its park ownership so a bounce back
+// into Hyprland's cached mirror rule is never mistaken for a user mirror.
+// Returns { parks, changed }.
+function pruneAppliedParks(parks, monitors, removedAt, now) {
   var list = Array.isArray(monitors) ? monitors : []
   var byName = {}
   for (var i = 0; i < list.length; i++) if (list[i] && list[i].name) byName[clean(list[i].name)] = list[i]
+  var removed = removedAt && typeof removedAt === "object" ? removedAt : null
+  var ts = Number(now) || 0
   var next = {}
   var changed = false
   for (var name in parks || {}) {
     var have = appliedParkTargets(parks, name)
+    if (!have.length) {
+      changed = true
+      continue
+    }
     var lm = byName[name]
-    var cur = lm && lm.disabled !== true ? cleanMirrorOf(lm.mirrorOf, list) : ""
+    if (!lm) {
+      var goneAt = removed ? Number(removed[name]) : 0
+      if (goneAt > 0 && ts >= goneAt && (ts - goneAt) < DDC_HPD_BOUNCE_MS) {
+        next[name] = have
+        continue
+      }
+      changed = true
+      continue
+    }
+    var cur = lm.disabled !== true ? cleanMirrorOf(lm.mirrorOf, list) : ""
     if (cur && have.indexOf(cur) !== -1) {
       next[name] = [cur]
       if (!Array.isArray(parks[name]) || parks[name].length !== 1 || parks[name][0] !== cur) changed = true

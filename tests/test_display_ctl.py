@@ -1104,6 +1104,17 @@ class ScdcTest(_DdcReadBase):
 
 
 class MirrorParkTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.runtime = Path(self.tmp.name) / "runtime"
+        self.runtime.mkdir(mode=0o700)
+        self.env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
     def parked(self, **extra):
         fields = dict(name="HDMI-A-1", selector="HDMI-A-1", autoOff=True, offReason="input",
                       parkMirrorOf="eDP-1", x=1920)
@@ -1313,6 +1324,60 @@ class MirrorParkTest(unittest.TestCase):
         self.assertTrue(result2["ok"])
         self.assertEqual(run2.call_count, 1)
         sleep_fn2.assert_not_called()
+
+    def test_runtime_parks_survive_hpd_bounce_and_reload_but_respect_user_mirrors(self):
+        # Applying a park records ownership in $XDG_RUNTIME_DIR/dicey-bar/parks.json
+        # so shell reloads and brief HPD bounces never mistake a park for a user mirror.
+        park_plan = ctl.validate_plan([output(**LAPTOP), self.parked()])
+        unpark_plan = ctl.validate_plan([output(**LAPTOP), output()])
+        user_mirror_plan = ctl.validate_plan([output(**LAPTOP), output(mirrorOf="eDP-1")])
+        mirrored_live = [
+            {"name": "eDP-1", "disabled": False, "dpmsStatus": True, "mirrorOf": "none"},
+            {"name": "HDMI-A-1", "disabled": False, "dpmsStatus": True, "mirrorOf": "eDP-1"},
+        ]
+        only_laptop = [mirrored_live[0]]
+        clock = [100.0]
+
+        with mock.patch.object(ctl.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(ctl, "connected_monitors", return_value=[]), \
+                mock.patch.object(ctl.subprocess, "run", return_value=completed("ok")), \
+                mock.patch.object(ctl, "_verify_some_display_enabled", return_value=[]), \
+                mock.patch.object(ctl, "fallbacks", return_value=[]):
+            self.assertTrue(ctl.apply(park_plan)["ok"])
+            parks_file = self.runtime / "dicey-bar" / "parks.json"
+            self.assertTrue(parks_file.is_file())
+            # Reload while parked: sync_runtime_parks restores park ownership.
+            self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {"HDMI-A-1": ["eDP-1"]})
+            # Brief HPD bounce (absent 2 s < 8 s): ownership survives absence and return.
+            clock[0] = 102.0
+            self.assertEqual(ctl.sync_runtime_parks(only_laptop), {"HDMI-A-1": ["eDP-1"]})
+            clock[0] = 104.0
+            self.assertEqual(ctl.sync_runtime_parks(only_laptop), {"HDMI-A-1": ["eDP-1"]})
+            clock[0] = 105.0
+            self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {"HDMI-A-1": ["eDP-1"]})
+            # Real unplug (>= 8 s absent): ownership is dropped and parks.json removed.
+            clock[0] = 110.0
+            self.assertEqual(ctl.sync_runtime_parks(only_laptop), {"HDMI-A-1": ["eDP-1"]})
+            clock[0] = 119.0
+            self.assertEqual(ctl.sync_runtime_parks(only_laptop), {})
+            self.assertFalse(parks_file.exists())
+            # Re-park, then explicit user mirror clears park ownership immediately.
+            clock[0] = 120.0
+            self.assertTrue(ctl.apply(park_plan)["ok"])
+            self.assertTrue(ctl.apply(user_mirror_plan)["ok"])
+            self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {})
+            self.assertFalse(parks_file.exists())
+            # Re-park, then clean unpark clears parks.json.
+            clock[0] = 130.0
+            self.assertTrue(ctl.apply(park_plan)["ok"])
+            self.assertTrue(ctl.apply(unpark_plan)["ok"])
+            self.assertFalse(parks_file.exists())
+            # Boot-id mismatch discards stale parks from a previous boot.
+            clock[0] = 140.0
+            self.assertTrue(ctl.apply(park_plan)["ok"])
+            with mock.patch.object(ctl, "_boot_id", return_value="different-boot-id"):
+                self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {})
+            self.assertFalse(parks_file.exists())
 
 
 class DdcMemoryTest(unittest.TestCase):
