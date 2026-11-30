@@ -206,6 +206,16 @@ Item {
     return !!(memory && memory.monitors && fp && Object.prototype.hasOwnProperty.call(memory.monitors, fp))
   }
 
+  function hasPendingApplyJob() {
+    if (currentJob && currentJob.args && (currentJob.args[0] === "apply" || currentJob.args[0] === "revert"))
+      return true
+    for (var i = 0; i < jobs.length; i++) {
+      var a = jobs[i] && jobs[i].args ? jobs[i].args[0] : ""
+      if (a === "apply" || a === "revert") return true
+    }
+    return false
+  }
+
   // ---------------------------------------------------------------- state
   function refresh(then) {
     if (then) refreshWaiters = refreshWaiters.concat([then])
@@ -215,6 +225,7 @@ Item {
       service.refreshQueued = false
       var refreshOk = code === 0 && data && Array.isArray(data.monitors)
       if (refreshOk) {
+        var now = Date.now()
         var previousNames = null
         if (service.loaded) {
           previousNames = {}
@@ -222,6 +233,11 @@ Item {
             if (service.monitors[p] && service.monitors[p].name) previousNames[service.monitors[p].name] = true
         }
         service.monitors = data.monitors
+        var currentNames = {}
+        for (var ci = 0; ci < data.monitors.length; ci++) {
+          var cn = data.monitors[ci] ? String(data.monitors[ci].name || "") : ""
+          if (cn) currentNames[cn] = true
+        }
         var refreshDpmsAt = (typeof data.dpmsAtMs === "number" && data.dpmsAtMs > 0) ? data.dpmsAtMs : 0
         if (!refreshDpmsAt || refreshDpmsAt >= service.lastDpmsAtMs) {
           if (refreshDpmsAt > service.lastDpmsAtMs) service.lastDpmsAtMs = refreshDpmsAt
@@ -233,8 +249,24 @@ Item {
           service.liveDpms = dpms
           service.liveGlobalIdle = Model.ddcGlobalIdle(data.monitors)
         }
-        var pruned = Model.pruneAppliedParks(service.appliedParks, data.monitors)
-        if (pruned.changed) service.appliedParks = pruned.parks
+        var effectiveRemoved = {}
+        for (var r in service.removedConnectorsAt) effectiveRemoved[r] = service.removedConnectorsAt[r]
+        if (previousNames) {
+          for (var prev in previousNames) {
+            if (!currentNames[prev] && !effectiveRemoved[prev]) effectiveRemoved[prev] = now
+          }
+        }
+        if (!service.loaded && data.appliedParks && typeof data.appliedParks === "object") {
+          service.appliedParks = Model.mergeAppliedParks(service.appliedParks, data.appliedParks)
+          for (var pk in data.appliedParks) {
+            if (!currentNames[pk] && !effectiveRemoved[pk]) effectiveRemoved[pk] = now
+          }
+          service.removedConnectorsAt = effectiveRemoved
+        }
+        if (!service.hasPendingApplyJob()) {
+          var pruned = Model.pruneAppliedParks(service.appliedParks, data.monitors, effectiveRemoved, now)
+          if (pruned.changed) service.appliedParks = pruned.parks
+        }
         service.memory = Model.normalizeMemory(data.memory)
         service.lidClosed = data.lidClosed === true
         if (data.nightLight && typeof data.nightLight === "object") {
