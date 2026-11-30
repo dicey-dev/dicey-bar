@@ -2282,12 +2282,16 @@ function pruneAppliedParks(parks, monitors, removedAt, now) {
       continue
     }
     var lm = byName[name]
+    var goneAt = removed ? Number(removed[name]) : 0
     if (!lm) {
-      var goneAt = removed ? Number(removed[name]) : 0
       if (goneAt > 0 && ts >= goneAt && (ts - goneAt) < DDC_HPD_BOUNCE_MS) {
         next[name] = have
         continue
       }
+      changed = true
+      continue
+    }
+    if (goneAt > 0 && ts >= goneAt && (ts - goneAt) >= DDC_HPD_BOUNCE_MS) {
       changed = true
       continue
     }

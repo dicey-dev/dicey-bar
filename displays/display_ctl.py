@@ -344,6 +344,10 @@ def sync_runtime_parks(live_monitors: list) -> dict:
                     updated = 0.0
                 lm = live_by_name.get(name)
                 if lm is not None:
+                    absent_at = entry["absentAt"]
+                    if absent_at is not None and now >= absent_at and (now - absent_at) >= PARKS_HPD_GRACE_S:
+                        # Confirmed >= 8 s unplug before returning: park expired.
+                        continue
                     cur = "" if lm.get("disabled") else _live_mirror_of(lm)
                     if cur and cur in targets:
                         kept[name] = {"targets": [cur], "updatedAt": updated, "absentAt": None}
