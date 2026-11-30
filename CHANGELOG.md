@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/), with **0.x alpha**
 versions while the project is under development. `manifest.json` is the version
 source of truth; GitHub releases use matching `vX.Y.Z` tags.
 
+## [0.2.1] - 2026-11-30
+
+- Harden Displays auto-pause (HDMI SCDC 2 s polling, HDCP power-off, VCP 0x60 echo guard, HPD-bounce/reload park persistence), preserve monitor position and settings on re-enable, isolate dev-mode display state, and polish bar brightness scroll and snap guides.
+
 ## [0.2.0] - 2026-11-24
 
 - Add built-in multi-monitor Displays panel replacing omarchy.monitor, with drag-and-drop layout, Extend/Mirror toggle, per-monitor controls, DDC/CI input automation, and automatic setup restore.

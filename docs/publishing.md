@@ -3,7 +3,7 @@
 ## Versioning
 
 `manifest.json` is the single version source of truth. Dicey Bar is alpha
-software and uses `0.x.y` versions, currently **0.2.0**. Use minor increments for
+software and uses `0.x.y` versions, currently **0.2.1**. Use minor increments for
 alpha feature/API changes and patch increments for fixes; 1.0 requires an
 explicit stability decision, so `scripts/version.py major` refuses a 0.x
 version unless `--stable` is also passed (`--stable` is rejected for any other
@@ -95,7 +95,7 @@ and its [shell reference](https://github.com/omacom/omarchy/blob/quattro/docs/om
 - Native `.dev` testing covers activation, edits, invalid-update rejection,
   restoration/removal and production-file preservation. Offscreen Qt tests
   cover monitor-style hide/show remapping. The supported host is **Omarchy 4.5.0+**
-  (Qt 6.12, Quickshell 0.3.2; `ShellIpc` in `displays/DisplaysWidget.qml` requires
+  (Qt 6.12, Quickshell 0.3.2; `ShellIpc` in `displays/DisplayService.qml` requires
   4.5.0+ and does not load on 4.0.6); untested versions are not claimed
   compatible. On 4.5.0, validation, tests, the install check and native `.dev`
   activation/restore were re-run, with the live bar rendering without errors.
