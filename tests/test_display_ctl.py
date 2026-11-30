@@ -1361,19 +1361,28 @@ class MirrorParkTest(unittest.TestCase):
             clock[0] = 119.0
             self.assertEqual(ctl.sync_runtime_parks(only_laptop), {})
             self.assertFalse(parks_file.exists())
-            # Re-park, then explicit user mirror clears park ownership immediately.
+            # One absent refresh, then reconnect after >= 8 s with no intervening refresh:
+            # expired park ownership is dropped even when the returning monitor mirrors eDP-1.
+            clock[0] = 119.5
+            self.assertTrue(ctl.apply(park_plan)["ok"])
             clock[0] = 120.0
+            self.assertEqual(ctl.sync_runtime_parks(only_laptop), {"HDMI-A-1": ["eDP-1"]})
+            clock[0] = 140.0
+            self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {})
+            self.assertFalse(parks_file.exists())
+            # Re-park, then explicit user mirror clears park ownership immediately.
+            clock[0] = 141.0
             self.assertTrue(ctl.apply(park_plan)["ok"])
             self.assertTrue(ctl.apply(user_mirror_plan)["ok"])
             self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {})
             self.assertFalse(parks_file.exists())
             # Re-park, then clean unpark clears parks.json.
-            clock[0] = 130.0
+            clock[0] = 150.0
             self.assertTrue(ctl.apply(park_plan)["ok"])
             self.assertTrue(ctl.apply(unpark_plan)["ok"])
             self.assertFalse(parks_file.exists())
             # Boot-id mismatch discards stale parks from a previous boot.
-            clock[0] = 140.0
+            clock[0] = 160.0
             self.assertTrue(ctl.apply(park_plan)["ok"])
             with mock.patch.object(ctl, "_boot_id", return_value="different-boot-id"):
                 self.assertEqual(ctl.sync_runtime_parks(mirrored_live), {})

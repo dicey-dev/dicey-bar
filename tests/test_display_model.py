@@ -2299,10 +2299,14 @@ TestCase {
             var entry = saved.layouts[lk].outputs[byName(livePlan, "HDMI-A-1").fp]
             verify(!entry || (entry.mirrorOf === undefined && entry.mirrorTargetFp === undefined))
         }
-        // A genuine unplug (>= 8s absent) drops the park so a later user mirror is respected.
+        // A genuine unplug (>= 8s absent) drops the park so a later user mirror is respected
+        // both while still absent AND if the next refresh sees the monitor already reconnected.
         var realUnplug = Model.pruneAppliedParks(parks, [laptop()], removedAt, 10000)
         compare(realUnplug.parks, {})
         compare(realUnplug.changed, true)
+        var returnedAfterGrace = Model.pruneAppliedParks(parks, [laptop(), bouncedBenq], removedAt, 21000)
+        compare(returnedAfterGrace.parks, {})
+        compare(returnedAfterGrace.changed, true)
         // mergeAppliedParks unions targets without duplicating.
         compare(Model.mergeAppliedParks({ "HDMI-A-1": ["eDP-1"] }, { "HDMI-A-1": ["eDP-1", "DP-3"] }),
                 { "HDMI-A-1": ["eDP-1", "DP-3"] })
