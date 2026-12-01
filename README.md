@@ -141,9 +141,10 @@ multi-monitor manager (and deduplicates `dicey.displays` if both IDs appear in
   active displays.
 - **Apply** applies the change and remembers every per-monitor setting (mode,
   scale, orientation, adaptive sync, HDR + SDR tuning, and brightness), plus the
-  layout, mirroring, text size, and night light for this
-  combination of connected monitors. Plugging a monitor back in restores what
-  you used last time with it, and **Forget** clears a monitor's saved profile.
+  layout, mirroring, text size, and night light for this combination of connected
+  monitors. On reconnect, the bar restores the saved display configuration and
+  the setup's text size and night light. Hotplug and reconnect leave each
+  monitor's current brightness alone. **Forget** clears a monitor's saved profile.
 - Changing a mode, rotation, HDR, mirror state, or turning a display on or off
   asks you to keep the change and reverts on its own after 10 seconds.
 - Text size and night light (with live `hyprsunset` Kelvin slider and quick

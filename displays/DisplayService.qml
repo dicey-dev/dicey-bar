@@ -108,9 +108,8 @@ Item {
   // Hyprland keeps reporting something else (for instance a mode it cannot
   // drive), so record the last one.
   property var lastAuto: null
-  // Tracks which monitor topology last had its saved preferences restored so
-  // login/hotplug restores brightness/text/nightlight even when monitors.lua
-  // already matched the geometry.
+  // Tracks which monitor topology last had its text size and night light
+  // restored, even when monitors.lua already matched the geometry.
   property string lastPrefsTopology: ""
 
   signal refreshed()
@@ -1119,17 +1118,10 @@ Item {
     })
   }
 
-  // Restore per-monitor brightness and per-setup OS-wide text size & night
-  // light after a hotplug reconcile or Apply commit.
+  // Apply the setup's OS-wide text size after a reconcile or Apply commit,
+  // and restore night light during reconcile. Leave monitor brightness alone.
   function applyMonitorPreferences(plan, savedMemory, restoreSavedPrefs) {
     if (!Array.isArray(plan) || !plan.length) return
-    if (restoreSavedPrefs) {
-      for (var i = 0; i < plan.length; i++) {
-        var o = plan[i]
-        if (o && o.enabled && !o.autoOff && o.brightness !== null && o.brightness !== undefined)
-          enqueueBrightness(o.name, Math.round(Number(o.brightness)))
-      }
-    }
     var mem = savedMemory || memory
     if (!isDevInstance) {
       var textSize = Model.layoutTextSize(mem, plan)
@@ -1263,8 +1255,8 @@ Item {
     var plan = Model.derive(monitors, memory, currentAutoOff, ddcPauseModes, appliedParks)
     var topo = topologySignature(plan)
     if (Model.planMatchesLive(plan, livePlan)) {
-      // Even when monitors.lua already restored geometry at login, still apply
-      // remembered brightness, text size, and night light once per topology.
+      // Even when monitors.lua already matches, restore the setup's text size
+      // and night light once per topology.
       if (topo && topo !== lastPrefsTopology) {
         lastPrefsTopology = topo
         applyMonitorPreferences(plan, memory, true)
