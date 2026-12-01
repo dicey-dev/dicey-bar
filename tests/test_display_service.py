@@ -1,0 +1,202 @@
+"""Run DisplayService offscreen, with Quickshell and process I/O stubbed."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+DISPLAYS = Path(__file__).resolve().parents[1] / "displays"
+WLR_ATTACHED_RE = re.compile(r"^[ \t]*WlrLayershell\.\w+:.*\n", re.MULTILINE)
+
+STUB_MODULES = {
+    "Quickshell": {
+        "singleton Quickshell": "QtObject { readonly property var screens: [] }",
+        "Variants": "QtObject { property var model; default property Component delegate }",
+        "PanelWindow": """Item {
+    property var screen
+    property color color
+    property int exclusionMode
+}""",
+        "ExclusionMode": "QtObject { enum Mode { Ignore } }",
+        "ShellIpc": "QtObject { property string target }",
+    },
+    "Quickshell.Hyprland": {
+        "singleton Hyprland": "QtObject { signal rawEvent(var event) }",
+    },
+    "Quickshell.Io": {
+        "singleton FakeCommands": """QtObject {
+    property var started: []
+    property var state: ({})
+}""",
+        "StdioCollector": """QtObject {
+    property bool waitForEnd: false
+    property string text
+    signal streamFinished()
+}""",
+        "Process": """QtObject {
+    property var command
+    property bool running: false
+    property bool stdinEnabled: false
+    property StdioCollector stdout
+    property StdioCollector stderr
+    signal started()
+    signal exited(int exitCode)
+    function write(input) {}
+
+    onRunningChanged: if (running) Qt.callLater(complete)
+    onCommandChanged: if (running) Qt.callLater(complete)
+
+    function complete() {
+        if (!running) return
+        var launched = command
+        FakeCommands.started.push(launched)
+        started()
+        if (launched[0] !== "python3") {
+            running = false
+            exited(0)
+            return
+        }
+        if (launched[3] === "nightlight") {
+            FakeCommands.state.nightLight = {
+                enabled: launched[4] === "on", kelvin: Number(launched[5])
+            }
+        }
+        stdout.text = JSON.stringify(FakeCommands.state)
+        // Let the helper's exit handler clear its job before notifying that it
+        // stopped. The handler can synchronously submit the next command.
+        exited(0)
+        if (command === launched) running = false
+    }
+}""",
+    },
+    "Quickshell.Wayland": {
+        "WlrLayer": "QtObject { enum Layer { Overlay } }",
+        "WlrKeyboardFocus": "QtObject { enum Focus { None } }",
+    },
+    "qs.Commons": {
+        "singleton Color": 'QtObject { readonly property var popups: ({ text: "white" }) }',
+        "singleton Style": 'QtObject { readonly property var font: ({ baseSize: 12, family: "sans" }) }',
+    },
+    "qs.Ui": {
+        "Button": """Item {
+    property string text
+    property bool bordered
+    property color foreground
+    property string fontFamily
+    signal clicked()
+}""",
+    },
+}
+
+QML = """
+import QtQuick
+import QtTest
+import Quickshell.Io
+import "STAGED" as Displays
+import "MODEL" as Model
+
+TestCase {
+    name: "DisplayService"
+
+    Component { id: displayService; Displays.DisplayService {} }
+
+    function init() {
+        FakeCommands.started = []
+        FakeCommands.state = ({})
+    }
+
+    function monitor(name, x) {
+        return { name: name, x: x, y: 0, width: 1920, height: 1080, refreshRate: 60, scale: 1 }
+    }
+
+    function commands(executable) {
+        return FakeCommands.started.filter(function(args) { return args[0] === executable })
+    }
+
+    function brightnessWrites() {
+        return commands("omarchy-brightness-display").filter(function(args) {
+            return !(args.length === 3 && args[1] === "--monitor")
+        })
+    }
+
+    function test_attach_tv_data() {
+        return [
+            { tag: "layout_already_matches", needsApply: false },
+            { tag: "automatic_apply_succeeds", needsApply: true }
+        ]
+    }
+
+    function test_attach_tv(data) {
+        var service = createTemporaryObject(displayService, this)
+        verify(service)
+        var existing = [monitor("HDMI-A-1", 0), monitor("eDP-1", 1920)]
+        var attached = existing.concat([monitor("DP-2", 3840)])
+        var savedPlan = Model.planFromLive(attached, {})
+        savedPlan[0].brightness = 41
+        savedPlan[1].brightness = 40
+        var nightLight = { enabled: true, kelvin: 3200 }
+        var memory = Model.remember({}, savedPlan, "", { textSize: 16, nightLight: nightLight })
+        // Keep the saved setup-wide preferences, with no brightness profile for the TV.
+        delete memory.monitors[savedPlan[2].fp]
+        FakeCommands.state = { monitors: attached, memory: memory }
+
+        service.loaded = true
+        service.memory = memory
+        service.monitors = existing
+        var previousTopology = service.topologySignature(service.livePlan)
+        service.lastPrefsTopology = previousTopology
+        service.monitors = data.needsApply ? existing.concat([monitor("DP-2", 0)]) : attached
+
+        service.reconcile()
+
+        tryVerify(function() {
+            return !service.reconcileInFlight && !service.currentJob && !service.brightnessBusy
+        })
+        verify(service.lastPrefsTopology !== previousTopology)
+        compare(commands("python3").filter(function(args) { return args[3] === "apply" }).length,
+                data.needsApply ? 1 : 0)
+        compare(commands("omarchy-display-text-size"), [["omarchy-display-text-size", "16"]])
+        compare(service.liveNightLight, nightLight)
+        compare(brightnessWrites(), [], "Unexpected brightness writes on attach")
+    }
+}
+"""
+
+
+class DisplayServiceTest(unittest.TestCase):
+    def test_hotplug_preferences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            imports = directory / "imports"
+            for module, types in STUB_MODULES.items():
+                stub = imports.joinpath(*module.split("."))
+                stub.mkdir(parents=True, exist_ok=True)
+                qmldir = [f"module {module}"]
+                for qml_type, body in types.items():
+                    filename = qml_type.split()[-1] + ".qml"
+                    singleton = "pragma Singleton\n" if qml_type.startswith("singleton ") else ""
+                    (stub / filename).write_text(f"{singleton}import QtQuick\n{body}\n")
+                    qmldir.append(f"{qml_type} {filename}")
+                (stub / "qmldir").write_text("\n".join(qmldir) + "\n")
+
+            # Strip only WlrLayershell attached properties from the never-instantiated
+            # overlay delegates so qmltestrunner loads DisplayService with pure QML stubs.
+            staged = directory / "staged"
+            staged.mkdir()
+            raw_service = (DISPLAYS / "DisplayService.qml").read_text()
+            stripped, count = WLR_ATTACHED_RE.subn("", raw_service)
+            self.assertGreater(count, 0, "Expected WlrLayershell properties in DisplayService.qml")
+            model_uri = (DISPLAYS / "DisplayModel.js").as_uri()
+            stripped = stripped.replace('import "DisplayModel.js" as Model', f'import "{model_uri}" as Model', 1)
+            (staged / "DisplayService.qml").write_text(stripped)
+
+            fixture = directory / "tst_display_service.qml"
+            fixture.write_text(QML.replace("STAGED", staged.as_uri()).replace("MODEL", model_uri))
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture), "-import", str(imports)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "XDG_RUNTIME_DIR": tmp, "XDG_CACHE_HOME": tmp},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
