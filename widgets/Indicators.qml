@@ -16,6 +16,15 @@ BarWidget {
   property bool indicatorItemHovered: false
   readonly property bool alwaysShowIndicators: setting("alwaysShow", false) === true
   readonly property bool revealInactiveIndicators: alwaysShowIndicators || indicatorAreaHovered || indicatorItemHovered || (bar && bar.centerSectionRevealHeld === true && bar.centerHoverRevealSuppressed !== true)
+  property real inactiveRevealProgress: revealInactiveIndicators ? 1 : 0
+
+  Behavior on inactiveRevealProgress {
+    NumberAnimation {
+      duration: Style.duration(root.revealInactiveIndicators ? 220 : 180)
+      easing.type: Easing.Bezier
+      easing.bezierCurve: Style.easeOut
+    }
+  }
 
   signal refreshRequested()
 
@@ -197,10 +206,11 @@ BarWidget {
     Item {
       id: inactiveHorizontalArea
 
-      implicitWidth: root.revealInactiveIndicators ? inactiveHorizontalBlock.implicitWidth : 0
+      implicitWidth: inactiveHorizontalBlock.implicitWidth * root.inactiveRevealProgress
       implicitHeight: Math.max(inactiveHorizontalBlock.implicitHeight, root.barSize)
       width: implicitWidth
       height: implicitHeight
+      opacity: root.inactiveRevealProgress
       clip: true
 
       IndicatorBlock {
@@ -241,9 +251,10 @@ BarWidget {
       id: inactiveVerticalArea
 
       implicitWidth: Math.max(inactiveVerticalBlock.implicitWidth, root.barSize)
-      implicitHeight: root.revealInactiveIndicators ? inactiveVerticalBlock.implicitHeight : 0
+      implicitHeight: inactiveVerticalBlock.implicitHeight * root.inactiveRevealProgress
       width: implicitWidth
       height: implicitHeight
+      opacity: root.inactiveRevealProgress
       clip: true
 
       IndicatorBlock {

@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -63,6 +64,7 @@ Item {
   property int barHoverCount: 0
   // True while the pointer is over any bar, widgets included.
   readonly property bool barHovered: barHoverCount > 0
+  property bool centerSectionExpanded: false
   property bool centerSectionRevealHeld: false
   property bool centerHoverRevealSuppressed: false
   property int barConfigSerial: 0
@@ -84,10 +86,20 @@ Item {
   // fade its child widgets, making bar text and icons hard to read.
   property color islandBackground: Qt.rgba(background.r, background.g, background.b, 0.95)
   property color urgent: Commons.Color.bar.active
+  // Shared Docked Collar surface tokens so built-in and external popups inherit
+  // the bar islands' material and subtle hairline instead of a harsh 2px frame.
+  // Keep popups near-opaque (0.98) so bright windows behind large panels never
+  // bleed through and hurt readability while matching the 0.95 islands' tone.
+  readonly property color dockedPopupSurface: Qt.rgba(background.r, background.g, background.b, 0.98)
+  readonly property color dockedPopupBorderColor: Qt.rgba(themeForeground.r, themeForeground.g, themeForeground.b, 0.16)
+  readonly property color dockedIslandBorderColor: Qt.rgba(themeForeground.r, themeForeground.g, themeForeground.b, 0.22)
+  readonly property var dockedPopupBorderSpec: Border.flat(dockedPopupBorderColor, 1)
+  readonly property int dockedPopupGap: Style.space(3)
+  readonly property int dockedPopupRadius: Math.max(Style.cornerRadius, Style.space(8))
 
-  Behavior on barForeground { enabled: root.foregroundAnimationEnabled; ColorAnimation { duration: 420; easing.type: Easing.InOutCubic } }
-  Behavior on background { ColorAnimation { duration: 420; easing.type: Easing.InOutCubic } }
-  Behavior on urgent { ColorAnimation { duration: 420; easing.type: Easing.InOutCubic } }
+  Behavior on barForeground { enabled: root.foregroundAnimationEnabled; ColorAnimation { duration: Style.duration(250); easing.type: Easing.OutCubic } }
+  Behavior on background { ColorAnimation { duration: Style.duration(250); easing.type: Easing.OutCubic } }
+  Behavior on urgent { ColorAnimation { duration: Style.duration(250); easing.type: Easing.OutCubic } }
   property var tooltipTarget: null
   property var pendingTooltipTarget: null
   property string tooltipText: ""
@@ -327,6 +339,317 @@ Item {
     }, Qt.size(grabWidth, grabHeight))
   }
 
+  Component {
+    id: popoutSlideComponent
+    Translate {
+      objectName: "diceyPopoutSlide"
+      property Item card: null
+      property QtObject barRef: null
+      readonly property real progress: card && card.shown !== undefined ? card.shown : 1
+      readonly property real travel: Style.reduceMotion ? 0 : Style.space(8)
+      readonly property string pos: barRef ? barRef.position : "top"
+      x: pos === "left" ? -(1 - progress) * travel : (pos === "right" ? (1 - progress) * travel : 0)
+      y: pos === "bottom" ? (1 - progress) * travel : (pos === "top" ? -(1 - progress) * travel : 0)
+    }
+  }
+
+  // Live theme-reactive docked chrome for KeyboardPanel and PopupCard surfaces
+  // (built-in and external plugins alike), keeping each panel's own width.
+  Component {
+    id: dockedChromeComponent
+    Item {
+      id: chrome
+      objectName: "diceyDockedChrome"
+      visible: false
+      width: 0
+      height: 0
+      property var panel: null
+      property Item card: null
+      property QtObject barRef: null
+
+      Binding {
+        target: chrome.panel
+        property: "gap"
+        value: chrome.barRef ? chrome.barRef.dockedPopupGap : Style.space(3)
+        when: chrome.panel !== null && chrome.barRef !== null && "gap" in chrome.panel
+      }
+      Binding {
+        target: chrome.panel
+        property: "borderSpec"
+        value: chrome.barRef ? chrome.barRef.dockedPopupBorderSpec : Border.none()
+        when: chrome.panel !== null && chrome.barRef !== null && "borderSpec" in chrome.panel
+      }
+      Binding {
+        target: chrome.card
+        property: "color"
+        value: chrome.barRef ? chrome.barRef.dockedPopupSurface : Commons.Color.popups.background
+        when: chrome.card !== null && chrome.barRef !== null
+      }
+      Binding {
+        target: chrome.card
+        property: "radius"
+        value: chrome.barRef ? chrome.barRef.dockedPopupRadius : Math.max(Style.cornerRadius, Style.space(8))
+        when: chrome.card !== null && chrome.barRef !== null
+      }
+    }
+  }
+
+  // Smooth cubic collar caret reaching from the open KeyboardPanel's bar-facing
+  // edge toward the clicked icon, tracking card geometry through opens and morphs.
+  Component {
+    id: dockedCollarComponent
+    Item {
+      id: collar
+      objectName: "diceyDockedCollar"
+      property var panel: null
+      property Item card: null
+      property QtObject barRef: null
+
+      readonly property string pos: barRef ? barRef.position : (panel && panel.barPos ? panel.barPos : "top")
+      readonly property bool horiz: pos === "top" || pos === "bottom"
+      readonly property real span: Style.space(20)
+      readonly property real rise: Style.space(4)
+      readonly property real overlap: 1.5
+      readonly property real cardRadius: card ? card.radius : Style.space(8)
+      readonly property real edgeLength: card ? (horiz ? card.width : card.height) : 0
+      readonly property real minCenter: cardRadius + span / 2 + 2
+      readonly property real maxCenter: edgeLength - cardRadius - span / 2 - 2
+      readonly property real rawCenter: {
+        if (!panel || !card) return edgeLength / 2
+        if ("anchorScreenPos" in panel && "anchorW" in panel && "anchorH" in panel) {
+          return horiz
+            ? (panel.anchorScreenPos.x + panel.anchorW / 2) - card.x
+            : (panel.anchorScreenPos.y + panel.anchorH / 2) - card.y
+        }
+        return panel.growOrigin ? (horiz ? panel.growOrigin.x : panel.growOrigin.y) : edgeLength / 2
+      }
+      readonly property real clampedCenter: maxCenter >= minCenter
+        ? Math.max(minCenter, Math.min(maxCenter, rawCenter))
+        : edgeLength / 2
+      readonly property real shown: card && card.shown !== undefined ? card.shown : (card ? card.opacity : 0)
+      readonly property real travel: Style.reduceMotion ? 0 : Style.space(8)
+      readonly property real cardScale: 0.97 + 0.03 * shown
+
+      visible: card !== null && shown > 0.001 && maxCenter >= minCenter
+      opacity: card ? card.opacity : 0
+      z: card ? card.z + 1 : 1
+      width: span
+      height: rise + overlap
+      x: {
+        if (!card) return 0
+        if (horiz) return card.x + clampedCenter - span / 2
+        if (pos === "left") return card.x + (overlap - rise) / 2 - span / 2
+        return card.x + card.width + (rise - overlap) / 2 - span / 2
+      }
+      y: {
+        if (!card) return 0
+        if (pos === "top") return card.y - rise
+        if (pos === "bottom") return card.y + card.height - overlap
+        return card.y + clampedCenter - (rise + overlap) / 2
+      }
+      rotation: pos === "bottom" ? 180 : (pos === "left" ? -90 : (pos === "right" ? 90 : 0))
+      transform: [
+        Scale {
+          origin.x: collar.width / 2
+          origin.y: collar.rise
+          xScale: collar.cardScale
+          yScale: collar.cardScale
+        },
+        Translate {
+          x: collar.pos === "left" ? -(1 - collar.shown) * collar.travel
+            : (collar.pos === "right" ? (1 - collar.shown) * collar.travel : 0)
+          y: collar.pos === "bottom" ? (1 - collar.shown) * collar.travel
+            : (collar.pos === "top" ? -(1 - collar.shown) * collar.travel : 0)
+        }
+      ]
+
+      Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+
+        // Fill covers the card's 1px border directly under the collar so the
+        // hairline bends continuously up into the collar without a base seam.
+        ShapePath {
+          strokeWidth: 0
+          fillColor: collar.barRef ? collar.barRef.dockedPopupSurface : Commons.Color.popups.background
+          startX: 0
+          startY: collar.rise + collar.overlap
+          PathLine { x: 0; y: collar.rise + 0.5 }
+          PathCubic {
+            control1X: collar.span * 0.25; control1Y: collar.rise + 0.5
+            control2X: collar.span * 0.375; control2Y: 0.5
+            x: collar.span * 0.5; y: 0.5
+          }
+          PathCubic {
+            control1X: collar.span * 0.625; control1Y: 0.5
+            control2X: collar.span * 0.75; control2Y: collar.rise + 0.5
+            x: collar.span; y: collar.rise + 0.5
+          }
+          PathLine { x: collar.span; y: collar.rise + collar.overlap }
+          PathLine { x: 0; y: collar.rise + collar.overlap }
+        }
+
+        ShapePath {
+          strokeWidth: 1
+          strokeColor: collar.barRef ? collar.barRef.dockedPopupBorderColor : "transparent"
+          fillColor: "transparent"
+          capStyle: ShapePath.FlatCap
+          startX: 0
+          startY: collar.rise + 0.5
+          PathCubic {
+            control1X: collar.span * 0.25; control1Y: collar.rise + 0.5
+            control2X: collar.span * 0.375; control2Y: 0.5
+            x: collar.span * 0.5; y: 0.5
+          }
+          PathCubic {
+            control1X: collar.span * 0.625; control1Y: 0.5
+            control2X: collar.span * 0.75; control2Y: collar.rise + 0.5
+            x: collar.span; y: collar.rise + 0.5
+          }
+        }
+      }
+    }
+  }
+
+  function hasPopoutSlideTransform(card) {
+    if (!card || !card.transform) return false
+    for (var i = 0; i < card.transform.length; i++) {
+      if (card.transform[i] && card.transform[i].objectName === "diceyPopoutSlide") return true
+    }
+    return false
+  }
+
+  function hasNamedChild(container, name) {
+    if (!container) return false
+    var lists = [container.data, container.resources, container.children]
+    for (var l = 0; l < lists.length; l++) {
+      var list = lists[l]
+      if (!list || typeof list.length !== "number") continue
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].objectName === name) return true
+      }
+    }
+    return false
+  }
+
+  function findPanelCard(panel) {
+    if (!panel) return null
+    // KeyboardPanel and PopupCard shadow QQuickWindow.contentItem with
+    // `default property alias contentItem: contentHolder.children`. Walk up
+    // from a child inside contentHolder (or loadedContent) to reach `card`.
+    var seed = null
+    if (panel.contentItem && typeof panel.contentItem.length === "number" && panel.contentItem.length > 0) {
+      seed = panel.contentItem[0]
+    } else if ("loadedContent" in panel && panel.loadedContent) {
+      seed = panel.loadedContent
+    }
+    var cur = seed
+    for (var hop = 0; hop < 5 && cur; hop++) {
+      if ("shown" in cur && typeof cur.shown === "number") return cur
+      cur = cur.parent
+    }
+    if (panel.contentItem && panel.contentItem.children) {
+      var kids = panel.contentItem.children
+      for (var i = 0; i < kids.length; i++) {
+        var child = kids[i]
+        if (child && "shown" in child && typeof child.shown === "number") return child
+      }
+    }
+    return null
+  }
+
+  function attachDockedChromeToPanel(panel, isKeyboardPanel) {
+    var card = findPanelCard(panel)
+    var host = card ? card.parent : null
+    if (!card || !host) return
+    try {
+      if (!hasNamedChild(host, "diceyDockedChrome")) {
+        dockedChromeComponent.createObject(host, { panel: panel, card: card, barRef: root })
+      }
+      if (isKeyboardPanel) {
+        if ("transform" in card && !hasPopoutSlideTransform(card)) {
+          var tr = popoutSlideComponent.createObject(card, { card: card, barRef: root })
+          if (tr) {
+            var list = []
+            for (var j = 0; j < card.transform.length; j++) list.push(card.transform[j])
+            list.push(tr)
+            card.transform = list
+          }
+        }
+        if (!hasNamedChild(host, "diceyDockedCollar")) {
+          dockedCollarComponent.createObject(host, { panel: panel, card: card, barRef: root })
+        }
+      }
+    } catch (e) {
+    }
+  }
+
+  function enhancePopoutMotion(node, depth, seen) {
+    if (!node || depth > 4) return
+    if (seen.indexOf(node) !== -1) return
+    seen.push(node)
+
+    try {
+      // Full-screen KeyboardPanel surfaces get docked chrome, slide glide, and
+      // the collar caret; tight PopupCard surfaces get docked chrome only so
+      // nothing clips outside their PopupWindow bounds.
+      if ("cardOrigin" in node && "growOrigin" in node && node.contentItem) {
+        attachDockedChromeToPanel(node, true)
+        return
+      }
+      if ("triggerMode" in node && "borderSpec" in node && node.contentItem) {
+        attachDockedChromeToPanel(node, false)
+        return
+      }
+      if ("item" in node && node.item) enhancePopoutMotion(node.item, depth + 1, seen)
+      var lists = [node.data, node.resources, node.children]
+      for (var l = 0; l < lists.length; l++) {
+        var list = lists[l]
+        if (!list || typeof list.length !== "number") continue
+        for (var i = 0; i < list.length; i++) {
+          enhancePopoutMotion(list[i], depth + 1, seen)
+        }
+      }
+    } catch (e) {
+    }
+  }
+
+  function activePopoutIslandRegion(window) {
+    var owner = activePopout
+    var slots = moduleSlots
+    if (!owner || !window) return ""
+    for (var i = 0; i < slots.length; i++) {
+      var slot = slots[i]
+      if (!slot || slot.activeItem !== owner) continue
+      if (!sameWindow(slotWindow(slot), window)) continue
+      var reg = slot.region
+      if (reg === "tray") {
+        for (var j = 0; j < slots.length; j++) {
+          var host = slots[j]
+          if (host && host.hostsTraySection && sameWindow(slotWindow(host), window)) {
+            reg = host.region
+            break
+          }
+        }
+      }
+      if (reg === "centerBegin" || reg === "centerEnd") return "center"
+      return reg
+    }
+    return ""
+  }
+
+  function isCenterFlankOwner(owner) {
+    if (!owner) return false
+    for (var i = 0; i < moduleSlots.length; i++) {
+      var slot = moduleSlots[i]
+      if (!slot || slot.activeItem !== owner) continue
+      if (slot.region === "centerBegin" || slot.region === "centerEnd") return true
+      if (slot.region === "center" && root.centerAnchor !== "" && slot.moduleName !== root.centerAnchor) return true
+      return false
+    }
+    return false
+  }
+
   function requestPopout(owner) {
     if (activePopout === owner) return
     if (activePopout) {
@@ -334,6 +657,10 @@ Item {
       else if ("close" in activePopout) activePopout.close()
     }
     activePopout = owner
+    if (owner) {
+      if (isCenterFlankOwner(owner)) expandCenterSection()
+      enhancePopoutMotion(owner, 0, [])
+    }
   }
 
   function releasePopout(owner) {
@@ -387,6 +714,12 @@ Item {
   // Separate the floating islands from the top edge, matching the old Waybar
   // treatment without affecting bars placed on other edges.
   readonly property int topIslandMargin: Style.space(5)
+
+  // Reported to KeyboardPanel and PopupCard so menus anchor cleanly below the
+  // floating top islands instead of overlapping their bottom edge.
+  function barSizeFor(screenName) {
+    return barSize + (position === "top" ? topIslandMargin : 0)
+  }
 
   function normalizePosition(value) {
     return BarModel.normalizePosition(value)
@@ -660,14 +993,30 @@ Item {
 
   Component.onCompleted: applyBarConfig()
 
+  function expandCenterSection() {
+    centerSectionRevealTimer.stop()
+    centerCollapseTimer.stop()
+    centerSectionRevealHeld = true
+    centerSectionExpanded = true
+  }
+
+  function collapseCenterSection() {
+    centerSectionExpanded = false
+    if (Style.reduceMotion) {
+      centerCollapseTimer.stop()
+      centerSectionRevealHeld = false
+    } else {
+      centerCollapseTimer.restart()
+    }
+  }
+
   // Revealing the indicators widens their section, which can slide a neighbour
   // under a stationary pointer. Collapsing on that un-hover would move it back
   // out and re-open the peek, so hold until the pointer leaves the bar.
   function setCenterSectionHovered(hovered) {
     centerSectionHovered = hovered
     if (hovered) {
-      centerSectionRevealTimer.stop()
-      centerSectionRevealHeld = true
+      expandCenterSection()
     } else {
       centerSectionRevealTimer.restart()
     }
@@ -687,7 +1036,16 @@ Item {
     // A popout belongs to one of the revealed modules. Keep that module mounted
     // while its panel is open; otherwise leaving the bar destroys its owner and
     // immediately closes the panel.
-    onTriggered: if (!root.centerSectionHovered && !root.barHovered && !root.activePopout) root.centerSectionRevealHeld = false
+    onTriggered: if (!root.centerSectionHovered && !root.barHovered && !root.activePopout) root.collapseCenterSection()
+  }
+
+  // Keep `centerSectionRevealHeld` true while the center island finishes its
+  // collapse animation so stock `omarchy.indicators` keeps its full width
+  // instead of snapping to 0 on frame 1 of the collapse glide.
+  Timer {
+    id: centerCollapseTimer
+    interval: 220
+    onTriggered: if (!root.centerSectionExpanded) root.centerSectionRevealHeld = false
   }
 
   onActivePopoutChanged: {
@@ -1250,6 +1608,14 @@ Item {
         borderSpec: Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, 1)
         radius: Style.cornerRadius
 
+        Behavior on opacity {
+          NumberAnimation {
+            duration: Style.duration(140)
+            easing.type: Easing.Bezier
+            easing.bezierCurve: Style.easeOut
+          }
+        }
+
         Text {
           textFormat: Text.PlainText
           id: tooltipLabel
@@ -1268,7 +1634,12 @@ Item {
       id: horizontalBar
 
       Item {
+        id: horizontalBarRoot
         anchors.fill: parent
+
+        property bool ready: false
+        readonly property string activePopoutRegion: root.activePopoutIslandRegion(barWindow)
+        Component.onCompleted: Qt.callLater(function() { ready = true })
 
         // Use configured entries for island visibility. A child's effective
         // visible becomes false when this window unmaps; binding its parent
@@ -1287,9 +1658,29 @@ Item {
           height: parent.height - Style.space(2)
           radius: Style.space(6)
           color: leftModules.width > 0 ? root.islandBackground : "transparent"
+          border.width: 1
+          border.color: leftModules.width > 0 && horizontalBarRoot.activePopoutRegion === "left"
+            ? root.dockedIslandBorderColor : "transparent"
           anchors.left: parent.left
           anchors.leftMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
+
+          Behavior on width {
+            enabled: horizontalBarRoot.ready && leftModules.width > 0
+            NumberAnimation {
+              duration: Style.duration(200)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
+
+          Behavior on border.color {
+            ColorAnimation {
+              duration: Style.duration(200)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
 
           LeftModules {
             id: leftModules
@@ -1304,7 +1695,18 @@ Item {
           height: parent.height - Style.space(2)
           radius: Style.space(6)
           color: centerModules.width > 0 ? root.islandBackground : "transparent"
+          border.width: 1
+          border.color: centerModules.width > 0 && horizontalBarRoot.activePopoutRegion === "center"
+            ? root.dockedIslandBorderColor : "transparent"
           anchors.centerIn: parent
+
+          Behavior on border.color {
+            ColorAnimation {
+              duration: Style.duration(200)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
 
           IslandCenterModules {
             id: centerModules
@@ -1319,9 +1721,29 @@ Item {
           height: parent.height - Style.space(2)
           radius: Style.space(6)
           color: rightModules.width > 0 ? root.islandBackground : "transparent"
+          border.width: 1
+          border.color: rightModules.width > 0 && horizontalBarRoot.activePopoutRegion === "right"
+            ? root.dockedIslandBorderColor : "transparent"
           anchors.right: parent.right
           anchors.rightMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
+
+          Behavior on width {
+            enabled: horizontalBarRoot.ready && rightModules.width > 0
+            NumberAnimation {
+              duration: Style.duration(200)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
+
+          Behavior on border.color {
+            ColorAnimation {
+              duration: Style.duration(200)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
 
           RightModules {
             id: rightModules
@@ -1552,6 +1974,9 @@ Item {
   component IslandCenterModules: Item {
     id: islandCenterRoot
 
+    property bool ready: false
+    Component.onCompleted: Qt.callLater(function() { ready = true })
+
     readonly property var island: root.centerIsland
     // Every entry the island can show, so it hides only when all are gone.
     readonly property var entries: island.before.entries.concat(island.anchor, island.after.entries)
@@ -1560,10 +1985,33 @@ Item {
     // modules without moving the anchor off the physical display center.
     // With no anchor drawn (none configured, or its widget hidden or
     // missing) there is nothing to hover, so the flanks always show.
-    readonly property bool flanksRevealed: root.centerSectionRevealHeld || centerAnchorModules.width <= 0
-    readonly property real flankWidth: flanksRevealed ? Math.max(beforeAnchor.width, afterAnchor.width) : 0
+    readonly property bool flanksExpanded: root.centerSectionExpanded || centerAnchorModules.width <= 0
+    property real flankProgress: flanksExpanded ? 1 : 0
+    readonly property bool flanksVisible: flanksExpanded || flankProgress > 0.001
+    readonly property real flankOpacity: Math.max(0, Math.min(1, (flankProgress - 0.08) / 0.92))
+    readonly property real flankTravel: Style.reduceMotion ? 0 : Style.space(8)
+    readonly property real flankWidth: Math.max(beforeAnchor.width, afterAnchor.width) * flankProgress
+    property real animatedAnchorWidth: centerAnchorModules.width
 
-    implicitWidth: flankWidth * 2 + centerAnchorModules.width
+    Behavior on flankProgress {
+      enabled: islandCenterRoot.ready
+      NumberAnimation {
+        duration: Style.duration(islandCenterRoot.flanksExpanded ? 240 : 200)
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
+      }
+    }
+
+    Behavior on animatedAnchorWidth {
+      enabled: islandCenterRoot.ready && centerAnchorModules.width > 0
+      NumberAnimation {
+        duration: Style.duration(200)
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
+      }
+    }
+
+    implicitWidth: flankWidth * 2 + animatedAnchorWidth
     implicitHeight: Math.max(beforeAnchor.height, centerAnchorModules.height, afterAnchor.height)
     width: implicitWidth
     height: implicitHeight
@@ -1577,17 +2025,30 @@ Item {
       z: -1
     }
 
-    ModuleList {
-      id: beforeAnchor
-      layoutVisible: islandCenterRoot.flanksRevealed
-      // Load providers such as Weather before hover so their first icon paint
-      // is immediate, while the hidden Loader keeps the resting island compact.
-      keepLoaded: true
-      entries: islandCenterRoot.island.before.entries
-      regions: islandCenterRoot.island.before.regions
-      region: "center"
+    Item {
+      id: beforeFlank
       anchors.right: centerAnchorModules.left
       anchors.verticalCenter: parent.verticalCenter
+      width: islandCenterRoot.flankWidth
+      height: parent.height
+      clip: islandCenterRoot.flankProgress < 0.999
+
+      ModuleList {
+        id: beforeAnchor
+        layoutVisible: islandCenterRoot.flanksVisible
+        // Load providers such as Weather before hover so their first icon paint
+        // is immediate, while the hidden Loader keeps the resting island compact.
+        keepLoaded: true
+        entries: islandCenterRoot.island.before.entries
+        regions: islandCenterRoot.island.before.regions
+        region: "center"
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        opacity: islandCenterRoot.flankOpacity
+        transform: Translate {
+          x: (1 - islandCenterRoot.flankProgress) * islandCenterRoot.flankTravel
+        }
+      }
     }
 
     ModuleList {
@@ -1598,15 +2059,28 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
     }
 
-    ModuleList {
-      id: afterAnchor
-      layoutVisible: islandCenterRoot.flanksRevealed
-      keepLoaded: true
-      entries: islandCenterRoot.island.after.entries
-      regions: islandCenterRoot.island.after.regions
-      region: "center"
+    Item {
+      id: afterFlank
       anchors.left: centerAnchorModules.right
       anchors.verticalCenter: parent.verticalCenter
+      width: islandCenterRoot.flankWidth
+      height: parent.height
+      clip: islandCenterRoot.flankProgress < 0.999
+
+      ModuleList {
+        id: afterAnchor
+        layoutVisible: islandCenterRoot.flanksVisible
+        keepLoaded: true
+        entries: islandCenterRoot.island.after.entries
+        regions: islandCenterRoot.island.after.regions
+        region: "center"
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        opacity: islandCenterRoot.flankOpacity
+        transform: Translate {
+          x: -(1 - islandCenterRoot.flankProgress) * islandCenterRoot.flankTravel
+        }
+      }
     }
   }
 
@@ -1871,6 +2345,7 @@ Item {
       id: openPanelIndicator
 
       readonly property int inset: Style.space(2)
+      property real revealScale: slot.panelOpen && !slot.dragSource ? 1 : 0.35
 
       visible: opacity > 0
       opacity: slot.panelOpen && !slot.dragSource ? 0.9 : 0
@@ -1889,9 +2364,37 @@ Item {
         ? Math.round((parent.height - height) / 2)
         : (root.position === "top" ? parent.height - height - inset : inset)
       z: 50
+      transform: Scale {
+        origin.x: openPanelIndicator.width / 2
+        origin.y: openPanelIndicator.height / 2
+        xScale: root.vertical ? 1 : openPanelIndicator.revealScale
+        yScale: root.vertical ? openPanelIndicator.revealScale : 1
+      }
+
+      Rectangle {
+        anchors.centerIn: parent
+        width: parent.width + Style.space(4)
+        height: parent.height + Style.space(2)
+        radius: Math.min(width, height) / 2
+        color: Commons.Color.accent
+        opacity: 0.25
+        z: -1
+      }
 
       Behavior on opacity {
-        NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+        NumberAnimation {
+          duration: Style.duration(180)
+          easing.type: Easing.Bezier
+          easing.bezierCurve: Style.easeOut
+        }
+      }
+
+      Behavior on revealScale {
+        NumberAnimation {
+          duration: Style.duration(200)
+          easing.type: Easing.Bezier
+          easing.bezierCurve: Style.easeOut
+        }
       }
     }
 
@@ -2004,6 +2507,7 @@ Item {
       if ("bar" in target) target.bar = root
       if ("moduleName" in target) target.moduleName = moduleName
       if ("settings" in target) target.settings = moduleSettings
+      root.enhancePopoutMotion(target, 0, [])
     }
 
     Component {
