@@ -144,6 +144,17 @@ Item {{
     }}
 
     Component {{
+        id: dockedShadowComponent
+        Item {{
+            objectName: "diceyDockedShadow"
+            property var panel: null
+            property Item card: null
+            property QtObject barRef: null
+            z: card ? card.z - 1 : -1
+        }}
+    }}
+
+    Component {{
         id: dockedCollarComponent
         Item {{
             id: collar
@@ -295,7 +306,9 @@ Item {{
             compare(popCard.radius, 8)
             compare(Qt.colorEqual(popCard.color, root.dockedPopupSurface), true)
             compare(popCard.transform.length, 0)
+            compare(root.hasNamedChild(kbHost, "diceyDockedShadow"), true)
             compare(root.hasNamedChild(popCard.parent, "diceyDockedChrome"), true)
+            compare(root.hasNamedChild(popCard.parent, "diceyDockedShadow"), false)
             compare(root.hasNamedChild(popCard.parent, "diceyDockedCollar"), false)
         }}
     }}
@@ -311,15 +324,72 @@ Item {{
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_center_island_collapse_and_active_island_dock_present(self):
+    def test_center_island_is_per_monitor_and_lazy_attached(self):
         source = SOURCE.read_text()
-        self.assertIn("property bool centerSectionExpanded: false", source)
-        self.assertIn("id: centerCollapseTimer", source)
+        self.assertIn("property bool panelCenterExpanded: false", source)
+        self.assertIn("property bool panelCenterRevealHeld: false", source)
+        self.assertIn("id: panelCenterCollapseTimer", source)
+        self.assertIn("property int centerRevealHeldCount: 0", source)
         self.assertIn("Behavior on flankProgress", source)
         self.assertIn("Behavior on animatedAnchorWidth", source)
         self.assertIn("Behavior on revealScale", source)
         self.assertIn("activePopoutRegion", source)
         self.assertIn("dockedIslandBorderColor", source)
+        self.assertIn("dockedGlowColor", source)
+        self.assertIn("dockedShadowComponent", source)
+        # Docked chrome/collar must attach lazily on popout open, never on widget startup.
+        inject_fn = extract_qml_function(source, "function injectProps()")
+        self.assertNotIn("enhancePopoutMotion", inject_fn)
+
+    def test_per_monitor_reveal_held_refcount(self):
+        source = SOURCE.read_text()
+        adjust_fn = extract_qml_function(source, "function adjustCenterRevealHeld(delta)")
+        qml = f"""
+import QtQuick
+import QtTest
+Item {{
+    id: root
+    property int centerRevealHeldCount: 0
+    readonly property bool centerSectionRevealHeld: centerRevealHeldCount > 0
+    {adjust_fn}
+
+    component FakeMonitor: Item {{
+        property bool panelCenterRevealHeld: false
+        property bool _counted: false
+        onPanelCenterRevealHeldChanged: {{
+            if (panelCenterRevealHeld === _counted) return
+            _counted = panelCenterRevealHeld
+            root.adjustCenterRevealHeld(_counted ? 1 : -1)
+        }}
+    }}
+
+    FakeMonitor {{ id: monA }}
+    FakeMonitor {{ id: monB }}
+
+    TestCase {{
+        name: "PerMonitorCenter"
+        function test_isolated_expansion() {{
+            compare(root.centerSectionRevealHeld, false)
+            monA.panelCenterRevealHeld = true
+            compare(monA.panelCenterRevealHeld, true)
+            compare(monB.panelCenterRevealHeld, false)
+            compare(root.centerSectionRevealHeld, true)
+            monA.panelCenterRevealHeld = false
+            compare(root.centerSectionRevealHeld, false)
+            compare(monB.panelCenterRevealHeld, false)
+        }}
+    }}
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "tst_per_monitor.qml"
+            fixture.write_text(qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Shapes
 import qs.Commons
@@ -56,16 +57,17 @@ Item {
   property bool requestedTransparent: false
   property bool useTransparentForeground: false
   property bool transparent: false
-  property bool centerSectionHovered: false
-  // One bar surface exists per monitor and each reports into this count, so a
+  // One bar surface exists per monitor and each reports into these counts, so a
   // pointer crossing from one monitor's bar to another's stays counted however
-  // the enter and leave interleave. A single shared bool would be left false by
-  // whichever event landed last.
+  // the enter and leave interleave. Each BarPanel owns its own center-island
+  // expansion state so hovering one monitor never expands another monitor's bar;
+  // centerSectionRevealHeld stays true while any monitor's center island is
+  // open so stock omarchy.indicators expands its inactive icons when revealed.
   property int barHoverCount: 0
   // True while the pointer is over any bar, widgets included.
   readonly property bool barHovered: barHoverCount > 0
-  property bool centerSectionExpanded: false
-  property bool centerSectionRevealHeld: false
+  property int centerRevealHeldCount: 0
+  readonly property bool centerSectionRevealHeld: centerRevealHeldCount > 0
   property bool centerHoverRevealSuppressed: false
   property int barConfigSerial: 0
   property string position: "top"
@@ -92,7 +94,8 @@ Item {
   // bleed through and hurt readability while matching the 0.95 islands' tone.
   readonly property color dockedPopupSurface: Qt.rgba(background.r, background.g, background.b, 0.98)
   readonly property color dockedPopupBorderColor: Qt.rgba(themeForeground.r, themeForeground.g, themeForeground.b, 0.16)
-  readonly property color dockedIslandBorderColor: Qt.rgba(themeForeground.r, themeForeground.g, themeForeground.b, 0.22)
+  readonly property color dockedIslandBorderColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.26)
+  readonly property color dockedGlowColor: Commons.Color.accent
   readonly property var dockedPopupBorderSpec: Border.flat(dockedPopupBorderColor, 1)
   readonly property int dockedPopupGap: Style.space(3)
   readonly property int dockedPopupRadius: Math.max(Style.cornerRadius, Style.space(8))
@@ -394,6 +397,89 @@ Item {
     }
   }
 
+  // Soft GPU drop shadow behind KeyboardPanel cards + subtle ambient glow
+  // radiating from the active icon across the docked gap onto the collar.
+  Component {
+    id: dockedShadowComponent
+    Item {
+      id: shadowHost
+      objectName: "diceyDockedShadow"
+      property var panel: null
+      property Item card: null
+      property QtObject barRef: null
+
+      readonly property string pos: barRef ? barRef.position : (panel && panel.barPos ? panel.barPos : "top")
+      readonly property bool horiz: pos === "top" || pos === "bottom"
+      readonly property real shown: card && card.shown !== undefined ? card.shown : (card ? card.opacity : 0)
+      readonly property real travel: Style.reduceMotion ? 0 : Style.space(8)
+      readonly property real cardScale: 0.97 + 0.03 * shown
+      readonly property color glowTint: barRef ? barRef.dockedGlowColor : Commons.Color.accent
+      readonly property real anchorCenterX: {
+        if (!panel || !card) return card ? card.x + card.width / 2 : 0
+        if ("anchorScreenPos" in panel && "anchorW" in panel) return panel.anchorScreenPos.x + panel.anchorW / 2
+        return card.x + (panel.growOrigin ? panel.growOrigin.x : card.width / 2)
+      }
+      readonly property real anchorCenterY: {
+        if (!panel || !card) return card ? card.y + card.height / 2 : 0
+        if ("anchorScreenPos" in panel && "anchorH" in panel) return panel.anchorScreenPos.y + panel.anchorH / 2
+        return card.y + (panel.growOrigin ? panel.growOrigin.y : card.height / 2)
+      }
+
+      visible: card !== null && shown > 0.001
+      opacity: card ? card.opacity : 0
+      z: card ? card.z - 1 : -1
+      anchors.fill: parent
+
+      RectangularShadow {
+        x: shadowHost.card ? shadowHost.card.x : 0
+        y: shadowHost.card ? shadowHost.card.y : 0
+        width: shadowHost.card ? shadowHost.card.width : 0
+        height: shadowHost.card ? shadowHost.card.height : 0
+        radius: shadowHost.card ? shadowHost.card.radius : Style.space(8)
+        offset.x: shadowHost.pos === "left" ? Style.space(4) : (shadowHost.pos === "right" ? -Style.space(4) : 0)
+        offset.y: shadowHost.pos === "bottom" ? -Style.space(4) : Style.space(6)
+        blur: Style.space(24)
+        spread: 0
+        color: Qt.rgba(0, 0, 0, 0.56)
+        transform: [
+          Scale {
+            origin.x: shadowHost.panel && shadowHost.panel.growOrigin ? shadowHost.panel.growOrigin.x : width / 2
+            origin.y: shadowHost.panel && shadowHost.panel.growOrigin ? shadowHost.panel.growOrigin.y : 0
+            xScale: shadowHost.cardScale
+            yScale: shadowHost.cardScale
+          },
+          Translate {
+            x: shadowHost.pos === "left" ? -(1 - shadowHost.shown) * shadowHost.travel
+              : (shadowHost.pos === "right" ? (1 - shadowHost.shown) * shadowHost.travel : 0)
+            y: shadowHost.pos === "bottom" ? (1 - shadowHost.shown) * shadowHost.travel
+              : (shadowHost.pos === "top" ? -(1 - shadowHost.shown) * shadowHost.travel : 0)
+          }
+        ]
+      }
+
+      // Soft ambient accent bloom radiating from the active bar icon across
+      // the docked gap so island and panel share a warm light bridge.
+      RectangularShadow {
+        readonly property real bloomW: shadowHost.horiz ? Style.space(56) : Style.space(4)
+        readonly property real bloomH: shadowHost.horiz ? Style.space(4) : Style.space(56)
+        x: shadowHost.horiz
+          ? shadowHost.anchorCenterX - bloomW / 2
+          : (shadowHost.pos === "left" ? (shadowHost.card ? shadowHost.card.x - Style.space(3) : 0)
+             : (shadowHost.card ? shadowHost.card.x + shadowHost.card.width - Style.space(1) : 0))
+        y: shadowHost.horiz
+          ? (shadowHost.pos === "top" ? (shadowHost.card ? shadowHost.card.y - Style.space(3) : 0)
+             : (shadowHost.card ? shadowHost.card.y + shadowHost.card.height - Style.space(1) : 0))
+          : shadowHost.anchorCenterY - bloomH / 2
+        width: bloomW
+        height: bloomH
+        radius: Math.min(width, height) / 2
+        blur: Style.space(18)
+        spread: Style.space(2)
+        color: Qt.rgba(shadowHost.glowTint.r, shadowHost.glowTint.g, shadowHost.glowTint.b, 0.34)
+      }
+    }
+  }
+
   // Smooth cubic collar caret reaching from the open KeyboardPanel's bar-facing
   // edge toward the clicked icon, tracking card geometry through opens and morphs.
   Component {
@@ -491,7 +577,9 @@ Item {
 
         ShapePath {
           strokeWidth: 1
-          strokeColor: collar.barRef ? collar.barRef.dockedPopupBorderColor : "transparent"
+          strokeColor: collar.barRef
+            ? Qt.rgba(collar.barRef.dockedGlowColor.r, collar.barRef.dockedGlowColor.g, collar.barRef.dockedGlowColor.b, 0.42)
+            : "transparent"
           fillColor: "transparent"
           capStyle: ShapePath.FlatCap
           startX: 0
@@ -576,6 +664,9 @@ Item {
             card.transform = list
           }
         }
+        if (!hasNamedChild(host, "diceyDockedShadow")) {
+          dockedShadowComponent.createObject(host, { panel: panel, card: card, barRef: root })
+        }
         if (!hasNamedChild(host, "diceyDockedCollar")) {
           dockedCollarComponent.createObject(host, { panel: panel, card: card, barRef: root })
         }
@@ -638,16 +729,16 @@ Item {
     return ""
   }
 
-  function isCenterFlankOwner(owner) {
-    if (!owner) return false
+  function centerFlankOwnerWindow(owner) {
+    if (!owner) return null
     for (var i = 0; i < moduleSlots.length; i++) {
       var slot = moduleSlots[i]
       if (!slot || slot.activeItem !== owner) continue
-      if (slot.region === "centerBegin" || slot.region === "centerEnd") return true
-      if (slot.region === "center" && root.centerAnchor !== "" && slot.moduleName !== root.centerAnchor) return true
-      return false
+      var isFlank = slot.region === "centerBegin" || slot.region === "centerEnd"
+        || (slot.region === "center" && root.centerAnchor !== "" && slot.moduleName !== root.centerAnchor)
+      return isFlank ? slotWindow(slot) : null
     }
-    return false
+    return null
   }
 
   function requestPopout(owner) {
@@ -658,7 +749,6 @@ Item {
     }
     activePopout = owner
     if (owner) {
-      if (isCenterFlankOwner(owner)) expandCenterSection()
       enhancePopoutMotion(owner, 0, [])
     }
   }
@@ -993,63 +1083,12 @@ Item {
 
   Component.onCompleted: applyBarConfig()
 
-  function expandCenterSection() {
-    centerSectionRevealTimer.stop()
-    centerCollapseTimer.stop()
-    centerSectionRevealHeld = true
-    centerSectionExpanded = true
-  }
-
-  function collapseCenterSection() {
-    centerSectionExpanded = false
-    if (Style.reduceMotion) {
-      centerCollapseTimer.stop()
-      centerSectionRevealHeld = false
-    } else {
-      centerCollapseTimer.restart()
-    }
-  }
-
-  // Revealing the indicators widens their section, which can slide a neighbour
-  // under a stationary pointer. Collapsing on that un-hover would move it back
-  // out and re-open the peek, so hold until the pointer leaves the bar.
-  function setCenterSectionHovered(hovered) {
-    centerSectionHovered = hovered
-    if (hovered) {
-      expandCenterSection()
-    } else {
-      centerSectionRevealTimer.restart()
-    }
+  function adjustCenterRevealHeld(delta) {
+    centerRevealHeldCount = Math.max(0, centerRevealHeldCount + delta)
   }
 
   function setBarHovered(hovered) {
     barHoverCount = Math.max(0, barHoverCount + (hovered ? 1 : -1))
-    if (barHoverCount === 0) centerSectionRevealTimer.restart()
-  }
-
-  Timer {
-    id: centerSectionRevealTimer
-    interval: 120
-    // Collapse only. Opening the peek is the center section's own gesture, done
-    // in setCenterSectionHovered, so a timer left pending by a pointer that dipped
-    // off the bar and came back cannot reveal indicators it never pointed at.
-    // A popout belongs to one of the revealed modules. Keep that module mounted
-    // while its panel is open; otherwise leaving the bar destroys its owner and
-    // immediately closes the panel.
-    onTriggered: if (!root.centerSectionHovered && !root.barHovered && !root.activePopout) root.collapseCenterSection()
-  }
-
-  // Keep `centerSectionRevealHeld` true while the center island finishes its
-  // collapse animation so stock `omarchy.indicators` keeps its full width
-  // instead of snapping to 0 on frame 1 of the collapse glide.
-  Timer {
-    id: centerCollapseTimer
-    interval: 220
-    onTriggered: if (!root.centerSectionExpanded) root.centerSectionRevealHeld = false
-  }
-
-  onActivePopoutChanged: {
-    if (!activePopout && !centerSectionHovered && !barHovered) centerSectionRevealTimer.restart()
   }
 
   function run(command) {
@@ -1472,6 +1511,94 @@ Item {
   component BarPanel: PanelWindow {
     id: barWindow
 
+    // Per-monitor center-island hover & expand state so hovering the center
+    // island on one monitor expands only that monitor's island, never others.
+    property bool panelBarHovered: false
+    property bool panelCenterHovered: false
+    property bool panelCenterExpanded: false
+    property bool panelCenterRevealHeld: false
+    property bool _countedRevealHeld: false
+    readonly property bool panelHasActivePopout: root.activePopoutIslandRegion(barWindow) !== ""
+    readonly property bool panelHasCenterFlankPopout: root.sameWindow(root.centerFlankOwnerWindow(root.activePopout), barWindow)
+
+    function _syncRevealHeldCount() {
+      var want = panelCenterRevealHeld
+      if (want === _countedRevealHeld) return
+      _countedRevealHeld = want
+      root.adjustCenterRevealHeld(want ? 1 : -1)
+    }
+
+    onPanelCenterRevealHeldChanged: _syncRevealHeldCount()
+    Component.onDestruction: {
+      if (_countedRevealHeld) {
+        _countedRevealHeld = false
+        root.adjustCenterRevealHeld(-1)
+      }
+    }
+
+    function expandCenter() {
+      panelCenterRevealTimer.stop()
+      panelCenterCollapseTimer.stop()
+      panelCenterRevealHeld = true
+      if (Style.reduceMotion) {
+        panelCenterExpanded = true
+      } else if (!panelCenterExpanded) {
+        // Defer one tick after unhiding flanks so layout + glyph upload finish
+        // before the ease-out animation clock starts (no dropped opening frames).
+        Qt.callLater(function() {
+          if (barWindow && barWindow.panelCenterRevealHeld
+              && (barWindow.panelCenterHovered || barWindow.panelHasCenterFlankPopout))
+            barWindow.panelCenterExpanded = true
+        })
+      }
+    }
+
+    function collapseCenter() {
+      panelCenterExpanded = false
+      if (Style.reduceMotion) {
+        panelCenterCollapseTimer.stop()
+        panelCenterRevealHeld = false
+      } else {
+        panelCenterCollapseTimer.restart()
+      }
+    }
+
+    function setCenterHovered(hovered) {
+      panelCenterHovered = hovered
+      if (hovered) expandCenter()
+      else panelCenterRevealTimer.restart()
+    }
+
+    function setPanelBarHovered(hovered) {
+      if (panelBarHovered === hovered) return
+      panelBarHovered = hovered
+      root.setBarHovered(hovered)
+      if (!hovered) panelCenterRevealTimer.restart()
+    }
+
+    onPanelHasCenterFlankPopoutChanged: {
+      if (panelHasCenterFlankPopout) expandCenter()
+      else if (!panelCenterHovered && !panelBarHovered && !panelHasActivePopout) panelCenterRevealTimer.restart()
+    }
+
+    onPanelHasActivePopoutChanged: {
+      if (!panelHasActivePopout && !panelCenterHovered && !panelBarHovered) panelCenterRevealTimer.restart()
+    }
+
+    Timer {
+      id: panelCenterRevealTimer
+      interval: 120
+      onTriggered: if (!barWindow.panelCenterHovered && !barWindow.panelBarHovered && !barWindow.panelHasActivePopout) barWindow.collapseCenter()
+    }
+
+    // Keep panelCenterRevealHeld true until the collapse glide finishes so
+    // stock omarchy.indicators never snaps its width to 0 on frame 1.
+    Timer {
+      id: panelCenterCollapseTimer
+      interval: 230
+      onTriggered: if (!barWindow.panelCenterExpanded) barWindow.panelCenterRevealHeld = false
+    }
+
     // Hiding parks the bar just past its screen edge instead of unmapping it.
     // Unmapping frees the layer surface and the whole scene graph, so every
     // reveal has to rebuild them — new surface, re-shaped glyphs, re-uploaded
@@ -1539,10 +1666,10 @@ Item {
       // hovered while the pointer is over a widget, where a sibling would lose
       // hover to the section the pointer entered.
       HoverHandler {
-        onHoveredChanged: root.setBarHovered(hovered)
+        onHoveredChanged: barWindow.setPanelBarHovered(hovered)
         // Unplugging a monitor destroys its bar without a leave event, which
         // would strand this surface's tally and hold the peek open for good.
-        Component.onDestruction: if (hovered) root.setBarHovered(false)
+        Component.onDestruction: if (hovered) barWindow.setPanelBarHovered(false)
       }
     }
 
@@ -1682,16 +1809,37 @@ Item {
             }
           }
 
+          Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Math.max(0, parent.radius - 1)
+            opacity: leftModules.width > 0 && horizontalBarRoot.activePopoutRegion === "left" ? 1 : 0
+            visible: opacity > 0
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: root.position === "bottom" ? Qt.rgba(root.dockedGlowColor.r, root.dockedGlowColor.g, root.dockedGlowColor.b, 0.12) : "transparent" }
+              GradientStop { position: 1.0; color: root.position === "bottom" ? "transparent" : Qt.rgba(root.dockedGlowColor.r, root.dockedGlowColor.g, root.dockedGlowColor.b, 0.12) }
+            }
+            Behavior on opacity {
+              NumberAnimation { duration: Style.duration(200); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
+          }
+
           LeftModules {
             id: leftModules
             anchors.centerIn: parent
           }
         }
 
+        readonly property bool centerPointerHovered: centerPillHover.hovered || centerModules.hovered
+        onCenterPointerHoveredChanged: barWindow.setCenterHovered(centerPointerHovered)
+
+        // Paint the center island pill as a sibling behind IslandCenterModules
+        // so resizing the pill never moves any widget ancestor or fires
+        // per-frame TransformWatcher updates on center-island panels.
         Rectangle {
           id: centerIsland
           visible: centerModules.entries.length > 0
-          width: centerModules.width + Style.space(20)
+          width: centerModules.visualWidth + Style.space(20)
           height: parent.height - Style.space(2)
           radius: Style.space(6)
           color: centerModules.width > 0 ? root.islandBackground : "transparent"
@@ -1699,6 +1847,7 @@ Item {
           border.color: centerModules.width > 0 && horizontalBarRoot.activePopoutRegion === "center"
             ? root.dockedIslandBorderColor : "transparent"
           anchors.centerIn: parent
+          z: 0
 
           Behavior on border.color {
             ColorAnimation {
@@ -1708,10 +1857,34 @@ Item {
             }
           }
 
-          IslandCenterModules {
-            id: centerModules
-            anchors.centerIn: parent
+          Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Math.max(0, parent.radius - 1)
+            opacity: centerModules.width > 0 && horizontalBarRoot.activePopoutRegion === "center" ? 1 : 0
+            visible: opacity > 0
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: root.position === "bottom" ? Qt.rgba(root.dockedGlowColor.r, root.dockedGlowColor.g, root.dockedGlowColor.b, 0.12) : "transparent" }
+              GradientStop { position: 1.0; color: root.position === "bottom" ? "transparent" : Qt.rgba(root.dockedGlowColor.r, root.dockedGlowColor.g, root.dockedGlowColor.b, 0.12) }
+            }
+            Behavior on opacity {
+              NumberAnimation { duration: Style.duration(200); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
           }
+
+          HoverHandler { id: centerPillHover }
+
+          CenterGestureArea {
+            anchors.fill: parent
+          }
+        }
+
+        IslandCenterModules {
+          id: centerModules
+          barWindowRef: barWindow
+          visible: entries.length > 0
+          anchors.centerIn: parent
+          z: 1
         }
 
         Rectangle {
@@ -1745,6 +1918,21 @@ Item {
             }
           }
 
+          Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Math.max(0, parent.radius - 1)
+            opacity: rightModules.width > 0 && horizontalBarRoot.activePopoutRegion === "right" ? 1 : 0
+            visible: opacity > 0
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: root.position === "bottom" ? Qt.rgba(root.dockedGlowColor.r, root.dockedGlowColor.g, root.dockedGlowColor.b, 0.12) : "transparent" }
+              GradientStop { position: 1.0; color: root.position === "bottom" ? "transparent" : Qt.rgba(root.dockedGlowColor.r, root.dockedGlowColor.g, root.dockedGlowColor.b, 0.12) }
+            }
+            Behavior on opacity {
+              NumberAnimation { duration: Style.duration(200); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
+          }
+
           RightModules {
             id: rightModules
             anchors.centerIn: parent
@@ -1759,7 +1947,10 @@ Item {
       Item {
         anchors.fill: parent
 
-        CenterModules { anchors.fill: parent }
+        CenterModules {
+          barWindowRef: barWindow
+          anchors.fill: parent
+        }
 
         LeftModules {
           anchors.top: parent.top
@@ -1934,12 +2125,13 @@ Item {
   component CenterModules: Item {
     id: centerRoot
 
+    property var barWindowRef: null
     readonly property var island: root.centerIsland
 
     CenterGestureArea { anchors.fill: parent }
 
     HoverHandler {
-      onHoveredChanged: root.setCenterSectionHovered(hovered)
+      onHoveredChanged: if (centerRoot.barWindowRef) centerRoot.barWindowRef.setCenterHovered(hovered)
     }
 
     ModuleList {
@@ -1968,30 +2160,31 @@ Item {
   }
 
   // A compact variant of CenterModules for the floating island. Unlike the
-  // stock full-width center region, this item sizes itself to its widgets. It
-  // still gives the anchor group (normally the clock) equal room on either
-  // side, so it stays at the physical center of the display.
+  // stock full-width center region, this item keeps a fixed center anchor box
+  // while its flanks reveal smoothly via constant-position clip curtains, so
+  // neither the anchor nor flank widgets move during expansion and zero
+  // TransformWatchers fire per frame.
   component IslandCenterModules: Item {
     id: islandCenterRoot
 
+    property var barWindowRef: null
     property bool ready: false
     Component.onCompleted: Qt.callLater(function() { ready = true })
 
     readonly property var island: root.centerIsland
     // Every entry the island can show, so it hides only when all are gone.
     readonly property var entries: island.before.entries.concat(island.anchor, island.after.entries)
-    // At rest the island hugs the anchor group. Once it is hovered, reveal
-    // equal room on both sides so the island can grow around the flanking
-    // modules without moving the anchor off the physical display center.
-    // With no anchor drawn (none configured, or its widget hidden or
-    // missing) there is nothing to hover, so the flanks always show.
-    readonly property bool flanksExpanded: root.centerSectionExpanded || centerAnchorModules.width <= 0
+    // At rest the island hugs the anchor group. Once hovered on THIS monitor,
+    // reveal equal room on both sides so the island grows symmetrically around
+    // the anchor without moving it off the physical display center.
+    readonly property bool flanksExpanded: (barWindowRef ? barWindowRef.panelCenterExpanded : false) || centerAnchorModules.width <= 0
     property real flankProgress: flanksExpanded ? 1 : 0
-    readonly property bool flanksVisible: flanksExpanded || flankProgress > 0.001
+    readonly property bool flanksVisible: (barWindowRef ? barWindowRef.panelCenterRevealHeld : false) || flanksExpanded || flankProgress > 0.001
     readonly property real flankOpacity: Math.max(0, Math.min(1, (flankProgress - 0.08) / 0.92))
-    readonly property real flankTravel: Style.reduceMotion ? 0 : Style.space(8)
     readonly property real flankWidth: Math.max(beforeAnchor.width, afterAnchor.width) * flankProgress
     property real animatedAnchorWidth: centerAnchorModules.width
+    readonly property real visualWidth: flankWidth * 2 + animatedAnchorWidth
+    readonly property bool hovered: beforeFlankHover.hovered || centerAnchorHover.hovered || afterFlankHover.hovered
 
     Behavior on flankProgress {
       enabled: islandCenterRoot.ready
@@ -2011,19 +2204,12 @@ Item {
       }
     }
 
-    implicitWidth: flankWidth * 2 + animatedAnchorWidth
+    // Keep implicitWidth tied to the anchor (or flanks when anchor is absent)
+    // so hovering flanks never resizes this item or shifts child screen coords.
+    implicitWidth: centerAnchorModules.width > 0 ? centerAnchorModules.width : flankWidth * 2
     implicitHeight: Math.max(beforeAnchor.height, centerAnchorModules.height, afterAnchor.height)
     width: implicitWidth
     height: implicitHeight
-
-    HoverHandler {
-      onHoveredChanged: root.setCenterSectionHovered(hovered)
-    }
-
-    CenterGestureArea {
-      anchors.fill: parent
-      z: -1
-    }
 
     Item {
       id: beforeFlank
@@ -2031,7 +2217,9 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       width: islandCenterRoot.flankWidth
       height: parent.height
-      clip: islandCenterRoot.flankProgress < 0.999
+      clip: true
+
+      HoverHandler { id: beforeFlankHover }
 
       ModuleList {
         id: beforeAnchor
@@ -2045,9 +2233,6 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         opacity: islandCenterRoot.flankOpacity
-        transform: Translate {
-          x: (1 - islandCenterRoot.flankProgress) * islandCenterRoot.flankTravel
-        }
       }
     }
 
@@ -2057,6 +2242,8 @@ Item {
       region: "center"
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.verticalCenter: parent.verticalCenter
+
+      HoverHandler { id: centerAnchorHover }
     }
 
     Item {
@@ -2065,7 +2252,9 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       width: islandCenterRoot.flankWidth
       height: parent.height
-      clip: islandCenterRoot.flankProgress < 0.999
+      clip: true
+
+      HoverHandler { id: afterFlankHover }
 
       ModuleList {
         id: afterAnchor
@@ -2077,9 +2266,6 @@ Item {
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         opacity: islandCenterRoot.flankOpacity
-        transform: Translate {
-          x: -(1 - islandCenterRoot.flankProgress) * islandCenterRoot.flankTravel
-        }
       }
     }
   }
@@ -2341,6 +2527,38 @@ Item {
       sourceComponent: traySectionComponent
     }
 
+    // Soft upward spotlight illuminating the clicked icon above its active rail.
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: Style.space(2)
+      radius: Style.space(4)
+      opacity: slot.panelOpen && !slot.dragSource ? 1 : 0
+      visible: opacity > 0
+      z: -1
+      gradient: Gradient {
+        GradientStop {
+          position: 0.0
+          color: root.position === "bottom"
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+            : "transparent"
+        }
+        GradientStop {
+          position: 1.0
+          color: root.position === "bottom"
+            ? "transparent"
+            : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+        }
+      }
+
+      Behavior on opacity {
+        NumberAnimation {
+          duration: Style.duration(200)
+          easing.type: Easing.Bezier
+          easing.bezierCurve: Style.easeOut
+        }
+      }
+    }
+
     Rectangle {
       id: openPanelIndicator
 
@@ -2348,7 +2566,7 @@ Item {
       property real revealScale: slot.panelOpen && !slot.dragSource ? 1 : 0.35
 
       visible: opacity > 0
-      opacity: slot.panelOpen && !slot.dragSource ? 0.9 : 0
+      opacity: slot.panelOpen && !slot.dragSource ? 0.95 : 0
       color: Commons.Color.accent
       radius: Math.min(width, height) / 2
       width: root.vertical ? Style.space(2) : slot.panelIndicatorExtent
@@ -2371,13 +2589,12 @@ Item {
         yScale: root.vertical ? openPanelIndicator.revealScale : 1
       }
 
-      Rectangle {
-        anchors.centerIn: parent
-        width: parent.width + Style.space(4)
-        height: parent.height + Style.space(2)
-        radius: Math.min(width, height) / 2
-        color: Commons.Color.accent
-        opacity: 0.25
+      RectangularShadow {
+        anchors.fill: parent
+        radius: parent.radius
+        blur: Style.space(10)
+        spread: Style.space(1)
+        color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.72)
         z: -1
       }
 
@@ -2507,7 +2724,6 @@ Item {
       if ("bar" in target) target.bar = root
       if ("moduleName" in target) target.moduleName = moduleName
       if ("settings" in target) target.settings = moduleSettings
-      root.enhancePopoutMotion(target, 0, [])
     }
 
     Component {
