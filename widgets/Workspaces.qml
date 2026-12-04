@@ -10,9 +10,9 @@ import qs.Ui
 import "WorkspacesModel.js" as Model
 
 // Dicey Bar's workspace switcher: a fixed row of ten tiles per monitor (1-9, 0)
-// of borderless pills: a matte well for occupied workspaces and a frosted
-// accent pill for the one the monitor shows. Keeps Omarchy's per-monitor blocks and visiting
-// workspaces from unplugged monitors.
+// of borderless pills: a matte well for occupied workspaces and a solid accent
+// pill with an auto-contrast numeral for the one the monitor shows. Keeps
+// Omarchy's per-monitor blocks and visiting workspaces from unplugged monitors.
 BarWidget {
   id: root
   moduleName: "omarchy.workspaces"
@@ -157,6 +157,7 @@ BarWidget {
   }
 
   readonly property color fg: root.bar ? root.bar.barForeground : Commons.Color.bar.text
+  readonly property color bg: root.bar ? root.bar.background : Commons.Color.bar.background
   readonly property color ac: Commons.Color.accent
   readonly property bool colorAnimationEnabled: !root.bar || root.bar.foregroundAnimationEnabled
   readonly property real trailingGap: root.vertical ? 0 : Style.spaceReal(1.5)
@@ -189,7 +190,7 @@ BarWidget {
         readonly property bool shown: root.monitor !== null && root.monitor.activeWorkspace !== null && root.monitor.activeWorkspace.id === workspaceId
         // A gap sets visiting workspaces apart from the monitor's own.
         readonly property bool firstGuest: index === root.slots
-        readonly property var tileStyle: Model.tileStyle(root.fg, root.ac, shown, occupied, tooltipHovered)
+        readonly property var tileStyle: Model.tileStyle(root.fg, root.bg, root.ac, shown, occupied, tooltipHovered)
 
         Layout.leftMargin: firstGuest && !root.vertical ? Style.space(6) : 0
         Layout.topMargin: firstGuest && root.vertical ? Style.space(6) : 0

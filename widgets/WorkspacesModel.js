@@ -63,23 +63,54 @@ function tileMetrics(barSize, islandInset, iconCanvas, fontBody, space2, space4,
   }
 }
 
-// Borderless pills: a frosted accent fill for the workspace the monitor shows,
-// a soft matte well for occupied ones, and nothing for empty ones. Clear
-// states keep the foreground's hue at zero alpha so fades never dip through
-// black.
-function tileStyle(fg, ac, shown, occupied, hovered) {
+// WCAG 2.x relative luminance of an sRGB color (alpha ignored).
+function relativeLuminance(c) {
+  function channel(v) {
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+function contrastRatio(a, b) {
+  var la = relativeLuminance(a), lb = relativeLuminance(b)
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+}
+
+// The numeral color for a solid `fill`: whichever theme color (bar background
+// or foreground) reads better on it, as long as that meets WCAG AA (4.5:1);
+// otherwise near-black ink or near-white, whichever contrasts more.
+function contrastText(fill, bg, fg) {
+  var onBg = contrastRatio(fill, bg), onFg = contrastRatio(fill, fg)
+  var theme = onBg >= onFg ? bg : fg
+  if (Math.max(onBg, onFg) >= 4.5) return Qt.rgba(theme.r, theme.g, theme.b, 1)
+
+  var ink = Qt.rgba(0.07, 0.07, 0.08, 1)
+  var white = Qt.rgba(0.98, 0.98, 0.98, 1)
+  return contrastRatio(fill, ink) >= contrastRatio(fill, white) ? ink : white
+}
+
+// Borderless pills: a solid accent pill with an auto-contrast bold numeral for
+// the workspace the monitor shows, a quiet matte well for occupied ones, and
+// nothing for empty ones. Clear states keep the foreground's hue at zero alpha
+// so fades never dip through black.
+function tileStyle(fg, bg, ac, shown, occupied, hovered) {
   if (shown) {
+    // Hover lifts the pill 10% toward the foreground, which reads as a lift on
+    // dark themes and a deepen on light ones.
+    var lift = hovered ? 0.10 : 0
+    var fill = Qt.rgba(ac.r + (fg.r - ac.r) * lift, ac.g + (fg.g - ac.g) * lift,
+      ac.b + (fg.b - ac.b) * lift, 1)
     return {
-      fill: Qt.rgba(ac.r, ac.g, ac.b, hovered ? 0.42 : 0.34),
-      textColor: fg,
+      fill: fill,
+      textColor: contrastText(fill, bg, fg),
       bold: true
     }
   }
 
   if (occupied) {
     return {
-      fill: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.17 : 0.11),
-      textColor: fg,
+      fill: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.18 : 0.10),
+      textColor: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 1.0 : 0.88),
       bold: false
     }
   }
