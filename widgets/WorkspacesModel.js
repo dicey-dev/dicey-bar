@@ -38,36 +38,55 @@ function workspaceIds(block, slots, workspaces, monitorName) {
   return ids.concat(guests)
 }
 
-// Hairline occupied + frosted focus. Clear states keep the foreground's hue at
-// zero alpha so fades never dip through black. Every tile draws a constant
-// 1px border; an empty tile's is fully transparent at rest so its colour can
-// fade in and out instead of the width snapping.
+// Tile geometry from the shell's own tokens, so the tiles sit in the island
+// with the same top and bottom padding as the bar's icon canvas and follow the
+// system font size. `islandInset` is what Bar.qml takes off the bar for each
+// island (Style.space(2)); the space* arguments are Style.space(n) values.
+function tileMetrics(barSize, islandInset, iconCanvas, fontBody, space2, space4, space6, space18, vertical) {
+  var island = Math.max(1, barSize - islandInset)
+  // As tall as an icon canvas or the numeral plus breathing room, whichever is
+  // larger, keeping at least space6 of padding in the island, and never
+  // shorter than the numeral itself when the bar is pinned below the font.
+  var across = Math.min(island - space6, Math.max(iconCanvas, fontBody + space4))
+  across = Math.max(Math.min(island, fontBody), across)
+  var along = Math.max(across + space2, space18)
+
+  var tileWidth = vertical ? across : along
+  var tileHeight = vertical ? along : across
+  return {
+    islandHeight: island,
+    tileWidth: tileWidth,
+    tileHeight: tileHeight,
+    slotWidth: vertical ? barSize : tileWidth,
+    slotHeight: vertical ? tileHeight : barSize,
+    radius: Math.min(space4, Math.floor(Math.min(tileWidth, tileHeight) / 2))
+  }
+}
+
+// Borderless pills: a frosted accent fill for the workspace the monitor shows,
+// a soft matte well for occupied ones, and nothing for empty ones. Clear
+// states keep the foreground's hue at zero alpha so fades never dip through
+// black.
 function tileStyle(fg, ac, shown, occupied, hovered) {
   if (shown) {
     return {
-      fill: Qt.rgba(ac.r, ac.g, ac.b, hovered ? 0.33 : 0.26),
-      borderColor: ac,
+      fill: Qt.rgba(ac.r, ac.g, ac.b, hovered ? 0.42 : 0.34),
       textColor: fg,
-      bold: true,
-      highlight: true
+      bold: true
     }
   }
 
   if (occupied) {
     return {
-      fill: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.07 : 0.035),
-      borderColor: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.42 : 0.24),
+      fill: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.17 : 0.11),
       textColor: fg,
-      bold: false,
-      highlight: false
+      bold: false
     }
   }
 
   return {
-    fill: Qt.rgba(fg.r, fg.g, fg.b, 0),
-    borderColor: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.14 : 0),
-    textColor: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.62 : 0.25),
-    bold: false,
-    highlight: false
+    fill: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.06 : 0),
+    textColor: Qt.rgba(fg.r, fg.g, fg.b, hovered ? 0.65 : 0.28),
+    bold: false
   }
 }

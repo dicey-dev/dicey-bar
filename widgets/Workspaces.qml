@@ -10,8 +10,8 @@ import qs.Ui
 import "WorkspacesModel.js" as Model
 
 // Dicey Bar's workspace switcher: a fixed row of ten tiles per monitor (1-9, 0)
-// with hairline-outlined occupied workspaces and a frosted accent tile for the
-// one the monitor shows. Keeps Omarchy's per-monitor blocks and visiting
+// of borderless pills: a matte well for occupied workspaces and a frosted
+// accent pill for the one the monitor shows. Keeps Omarchy's per-monitor blocks and visiting
 // workspaces from unplugged monitors.
 BarWidget {
   id: root
@@ -160,6 +160,8 @@ BarWidget {
   readonly property color ac: Commons.Color.accent
   readonly property bool colorAnimationEnabled: !root.bar || root.bar.foregroundAnimationEnabled
   readonly property real trailingGap: root.vertical ? 0 : Style.spaceReal(1.5)
+  readonly property var metrics: Model.tileMetrics(root.barSize, Style.space(2), Style.bar.iconCanvas, Style.font.body,
+    Style.space(2), Style.space(4), Style.space(6), Style.space(18), root.vertical)
 
   implicitWidth: grid.implicitWidth + trailingGap
   implicitHeight: grid.implicitHeight
@@ -195,8 +197,9 @@ BarWidget {
         bar: root.bar
         text: Model.label(workspaceId, root.slots)
         labelVisible: false
-        fixedWidth: root.vertical ? root.barSize : Style.space(20)
-        fixedHeight: root.vertical ? Style.space(20) : root.barSize
+        fontSize: Style.font.body
+        fixedWidth: root.metrics.slotWidth
+        fixedHeight: root.metrics.slotHeight
         onPressed: function() {
           if (shown) root.cycleLayout()
           else if (workspaceId > 0) root.focusWorkspace(workspaceId)
@@ -206,41 +209,16 @@ BarWidget {
         Rectangle {
           id: tile
           anchors.centerIn: parent
-          width: root.vertical ? Math.min(root.barSize - Style.space(4), Style.space(20)) : Style.space(20)
-          height: root.vertical ? Style.space(20) : Math.min(root.barSize - Style.space(4), Style.space(20))
-          radius: Style.space(4)
+          width: root.metrics.tileWidth
+          height: root.metrics.tileHeight
+          radius: root.metrics.radius
           color: tileButton.tileStyle.fill
-          border.width: 1
-          border.color: tileButton.tileStyle.borderColor
           scale: tileButton.pressScale
 
           Behavior on color {
             enabled: root.colorAnimationEnabled
             ColorAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
           }
-          Behavior on border.color {
-            enabled: root.colorAnimationEnabled
-            ColorAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
-          }
-
-          // Inner top highlight on the focused tile, kept clear of the corners.
-          Rectangle {
-            anchors.top: parent.top
-            anchors.topMargin: 1
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.leftMargin: tile.radius
-            anchors.rightMargin: tile.radius
-            height: 1
-            color: Qt.rgba(1, 1, 1, 0.10)
-            opacity: tileButton.tileStyle.highlight ? 1 : 0
-
-            Behavior on opacity {
-              enabled: root.colorAnimationEnabled
-              NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
-            }
-          }
-
           Text {
             id: numeral
             textFormat: Text.PlainText
@@ -251,7 +229,7 @@ BarWidget {
             text: tileButton.text
             color: tileButton.tileStyle.textColor
             font.family: tileButton.fontFamily
-            font.pixelSize: tileButton.fontSize
+            font.pixelSize: Style.font.body
             font.weight: tileButton.tileStyle.bold ? Font.Bold : Font.Medium
             renderType: Text.NativeRendering
             horizontalAlignment: Text.AlignHCenter
