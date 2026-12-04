@@ -1,4 +1,4 @@
-"""Verify the B3 workspace switcher: bar wiring, slot ids and tile styles."""
+"""Verify the B3 workspace switcher: bar wiring, slot ids, tile styles and sizing."""
 import os
 from pathlib import Path
 import re
@@ -99,57 +99,130 @@ TestCase {
             what + ": " + a + " != " + e)
     }
 
-    function test_focused_is_frosted_accent_with_crisp_frame() {
+    function test_focused_is_frosted_accent() {
         var rest = Model.tileStyle(fg, ac, true, false, false)
-        sameColor(rest.fill, rgba(ac, 0.26), "focused fill")
-        sameColor(rest.borderColor, ac, "focused border")
+        sameColor(rest.fill, rgba(ac, 0.34), "focused fill")
         sameColor(rest.textColor, fg, "focused numeral")
         compare(rest.bold, true)
-        compare(rest.highlight, true)
 
         var hover = Model.tileStyle(fg, ac, true, true, true)
-        sameColor(hover.fill, rgba(ac, 0.33), "focused hover fill")
-        sameColor(hover.borderColor, ac, "focused hover border")
+        sameColor(hover.fill, rgba(ac, 0.42), "focused hover fill")
+        sameColor(hover.textColor, fg, "focused hover numeral")
         compare(hover.bold, true)
     }
 
-    function test_occupied_is_hairline_wash() {
+    function test_occupied_is_matte_well() {
         var rest = Model.tileStyle(fg, ac, false, true, false)
-        sameColor(rest.fill, rgba(fg, 0.035), "occupied fill")
-        sameColor(rest.borderColor, rgba(fg, 0.24), "occupied border")
+        sameColor(rest.fill, rgba(fg, 0.11), "occupied fill")
         sameColor(rest.textColor, fg, "occupied numeral")
         compare(rest.bold, false)
-        compare(rest.highlight, false)
 
         var hover = Model.tileStyle(fg, ac, false, true, true)
-        sameColor(hover.fill, rgba(fg, 0.07), "occupied hover fill")
-        sameColor(hover.borderColor, rgba(fg, 0.42), "occupied hover border")
+        sameColor(hover.fill, rgba(fg, 0.17), "occupied hover fill")
+        compare(hover.bold, false)
     }
 
-    function test_empty_is_clear_with_dim_numeral() {
+    function test_empty_is_clear_with_whisper_hover() {
         var rest = Model.tileStyle(fg, ac, false, false, false)
         compare(Qt.color(rest.fill).a, 0)
-        compare(Qt.color(rest.borderColor).a, 0)
-        sameColor(rest.textColor, rgba(fg, 0.25), "empty numeral")
+        sameColor(rest.textColor, rgba(fg, 0.28), "empty numeral")
         compare(rest.bold, false)
-        compare(rest.highlight, false)
 
         var hover = Model.tileStyle(fg, ac, false, false, true)
-        compare(Qt.color(hover.fill).a, 0)
-        sameColor(hover.borderColor, rgba(fg, 0.14), "empty hover border")
-        sameColor(hover.textColor, rgba(fg, 0.62), "empty hover numeral")
+        sameColor(hover.fill, rgba(fg, 0.06), "empty hover fill")
+        sameColor(hover.textColor, rgba(fg, 0.65), "empty hover numeral")
     }
 
     function test_clear_states_keep_the_foreground_hue() {
-        // Fading to transparent black would dip the frame through grey.
-        var empty = Model.tileStyle(fg, ac, false, false, false)
-        sameColor(empty.fill, rgba(fg, 0), "empty fill hue")
-        sameColor(empty.borderColor, rgba(fg, 0), "empty border hue")
+        // Fading to transparent black would dip the pill through grey.
+        sameColor(Model.tileStyle(fg, ac, false, false, false).fill, rgba(fg, 0), "empty fill hue")
     }
 
-    function test_style_leaves_border_width_to_the_tile() {
-        verify(Model.tileStyle(fg, ac, true, false, false).borderWidth === undefined)
-        verify(Model.tileStyle(fg, ac, false, false, true).borderWidth === undefined)
+    function test_tiles_are_borderless() {
+        var states = [
+            Model.tileStyle(fg, ac, true, true, false),
+            Model.tileStyle(fg, ac, false, true, true),
+            Model.tileStyle(fg, ac, false, false, false)
+        ]
+        for (var i = 0; i < states.length; i++) {
+            compare(states[i].borderColor, undefined)
+            compare(states[i].borderWidth, undefined)
+            compare(states[i].highlight, undefined)
+        }
+    }
+}
+"""
+
+METRICS_QML = r"""
+import QtQuick
+import QtTest
+import "MODEL" as Model
+
+TestCase {
+    name: "WorkspaceTileMetrics"
+
+    // Mirrors Style.qml: bar tokens and spacing scale by base/12 by default.
+    function tokens(base, barPinned) {
+        var scale = base / 12
+        function bar(px) { return Math.max(1, Math.round(px * (barPinned ? 1 : scale))) }
+        function space(px) { return Math.max(1, Math.round(px * scale)) }
+        return {
+            barSize: bar(26), barSizeVertical: bar(28), iconCanvas: bar(16), fontBody: base,
+            space2: space(2), space4: space(4), space6: space(6), space18: space(18)
+        }
+    }
+
+    function metrics(t, vertical, barSize) {
+        return Model.tileMetrics(barSize !== undefined ? barSize : (vertical ? t.barSizeVertical : t.barSize),
+            t.space2, t.iconCanvas, t.fontBody, t.space2, t.space4, t.space6, t.space18, vertical)
+    }
+
+    function test_default_font_matches_the_icon_canvas() {
+        var m = metrics(tokens(12, false), false)
+        compare(m.islandHeight, 24)
+        compare(m.tileHeight, 16)
+        compare(m.tileWidth, 18)
+        compare(m.slotWidth, 18)
+        compare(m.slotHeight, 26)
+        compare(m.radius, 4)
+        compare((m.islandHeight - m.tileHeight) / 2, 4)
+    }
+
+    function test_tiles_scale_with_system_font_size() {
+        var expected = { 10: [13, 15], 12: [16, 18], 14: [19, 21], 16: [21, 24] }
+        var sizes = [10, 12, 14, 16]
+        for (var i = 0; i < sizes.length; i++) {
+            var t = tokens(sizes[i], false)
+            var m = metrics(t, false)
+            compare([m.tileHeight, m.tileWidth], expected[sizes[i]], "font " + sizes[i])
+            verify(m.tileHeight >= t.fontBody, "font " + sizes[i] + " clips")
+            verify((m.islandHeight - m.tileHeight) / 2 >= 3, "font " + sizes[i] + " padding")
+            compare(m.slotHeight, t.barSize)
+        }
+    }
+
+    function test_pinned_bar_with_larger_font_never_clips() {
+        var t = tokens(14, true)
+        var m = metrics(t, false, 26)
+        compare(m.islandHeight, 24)
+        compare(m.tileHeight, 17)
+        verify(m.tileHeight >= t.fontBody)
+        verify((m.islandHeight - m.tileHeight) / 2 >= 3)
+    }
+
+    function test_tiny_bar_keeps_the_numeral() {
+        var m = Model.tileMetrics(14, 2, 16, 12, 2, 4, 6, 18, false)
+        compare(m.islandHeight, 12)
+        compare(m.tileHeight, 12)
+        verify(m.radius <= Math.floor(Math.min(m.tileWidth, m.tileHeight) / 2))
+    }
+
+    function test_vertical_bar_swaps_axes() {
+        var m = metrics(tokens(12, false), true)
+        compare(m.tileWidth, 16)
+        compare(m.tileHeight, 18)
+        compare(m.slotWidth, 28)
+        compare(m.slotHeight, 18)
     }
 }
 """
@@ -189,8 +262,13 @@ class WorkspacesWiringTest(unittest.TestCase):
         self.assertIn("Model.tileStyle(root.fg, root.ac, shown, occupied, tooltipHovered)", source)
         for binding in (
             "color: tileButton.tileStyle.fill",
-            "border.width: 1",
-            "border.color: tileButton.tileStyle.borderColor",
+            "width: root.metrics.tileWidth",
+            "height: root.metrics.tileHeight",
+            "radius: root.metrics.radius",
+            "fixedWidth: root.metrics.slotWidth",
+            "fixedHeight: root.metrics.slotHeight",
+            "fontSize: Style.font.body",
+            "font.pixelSize: Style.font.body",
             "color: tileButton.tileStyle.textColor",
             "font.weight: tileButton.tileStyle.bold ? Font.Bold : Font.Medium",
             "scale: tileButton.pressScale",
@@ -198,7 +276,11 @@ class WorkspacesWiringTest(unittest.TestCase):
             self.assertIn(binding, source)
         self.assertIn("root.bar ? root.bar.barForeground : Commons.Color.bar.text", source)
         self.assertIn("readonly property color ac: Commons.Color.accent", source)
-        self.assertEqual(len(re.findall(r"enabled: root\.colorAnimationEnabled", source)), 4)
+        self.assertIn("Model.tileMetrics(root.barSize, Style.space(2), Style.bar.iconCanvas, Style.font.body", source)
+        # Borderless pills: no frame or inner highlight to animate.
+        for gone in ("border.width", "border.color", "borderColor", "tileStyle.highlight"):
+            self.assertNotIn(gone, source)
+        self.assertEqual(len(re.findall(r"enabled: root\.colorAnimationEnabled", source)), 2)
         self.assertIn("!root.bar || root.bar.foregroundAnimationEnabled", source)
 
 
@@ -209,6 +291,10 @@ class WorkspacesModelTest(unittest.TestCase):
 
     def test_tile_styles(self):
         result = run_qml_test(STYLE_QML, "tile_styles")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_tile_metrics(self):
+        result = run_qml_test(METRICS_QML, "tile_metrics")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
