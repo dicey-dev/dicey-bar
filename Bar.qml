@@ -1764,9 +1764,7 @@ Item {
         id: horizontalBarRoot
         anchors.fill: parent
 
-        property bool ready: false
         readonly property string activePopoutRegion: root.activePopoutIslandRegion(barWindow)
-        Component.onCompleted: Qt.callLater(function() { ready = true })
 
         // Use configured entries for island visibility. A child's effective
         // visible becomes false when this window unmaps; binding its parent
@@ -1791,15 +1789,6 @@ Item {
           anchors.left: parent.left
           anchors.leftMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
-
-          Behavior on width {
-            enabled: horizontalBarRoot.ready && leftModules.width > 0
-            NumberAnimation {
-              duration: Style.duration(200)
-              easing.type: Easing.Bezier
-              easing.bezierCurve: Style.easeOut
-            }
-          }
 
           Behavior on border.color {
             ColorAnimation {
@@ -1826,7 +1815,9 @@ Item {
 
           LeftModules {
             id: leftModules
-            anchors.centerIn: parent
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
           }
         }
 
@@ -1901,15 +1892,6 @@ Item {
           anchors.rightMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
 
-          Behavior on width {
-            enabled: horizontalBarRoot.ready && rightModules.width > 0
-            NumberAnimation {
-              duration: Style.duration(200)
-              easing.type: Easing.Bezier
-              easing.bezierCurve: Style.easeOut
-            }
-          }
-
           Behavior on border.color {
             ColorAnimation {
               duration: Style.duration(200)
@@ -1935,7 +1917,9 @@ Item {
 
           RightModules {
             id: rightModules
-            anchors.centerIn: parent
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
           }
         }
       }

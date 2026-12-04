@@ -341,6 +341,77 @@ Item {{
         inject_fn = extract_qml_function(source, "function injectProps()")
         self.assertNotIn("enhancePopoutMotion", inject_fn)
 
+    def test_right_island_pins_trailing_icons_when_tray_expands(self):
+        source = SOURCE.read_text()
+        right_block = re.search(r"id: rightIsland\n(.*?)\n        \}\n      \}\n    \}\n\n    Component \{\n      id: verticalBar", source, re.S)
+        self.assertIsNotNone(right_block, "rightIsland block not found in Bar.qml")
+        self.assertNotIn("Behavior on width", right_block.group(1))
+        self.assertIn("anchors.right: parent.right", right_block.group(1))
+        self.assertNotIn("anchors.centerIn: parent", right_block.group(1))
+
+        left_block = re.search(r"id: leftIsland\n(.*?)\n        \}\n\n        readonly property bool centerPointerHovered", source, re.S)
+        self.assertIsNotNone(left_block, "leftIsland block not found in Bar.qml")
+        self.assertNotIn("Behavior on width", left_block.group(1))
+        self.assertIn("anchors.left: parent.left", left_block.group(1))
+        self.assertNotIn("anchors.centerIn: parent", left_block.group(1))
+
+        qml = """
+import QtQuick
+import QtTest
+
+Item {
+    id: bar
+    width: 600; height: 26
+
+    Rectangle {
+        id: rightIsland
+        width: rightModules.width + 20
+        height: 24
+        anchors.right: parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+
+        Row {
+            id: rightModules
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+
+            Item { id: tray; width: 27; height: 24 }
+            Item { id: audio; width: 27; height: 24 }
+            Item { id: battery; width: 50; height: 24 }
+        }
+    }
+
+    TestCase {
+        name: "RightIslandTrayExpand"
+        when: windowShown
+        function test_trailing_icons_stay_fixed_and_inside_island() {
+            var audioX0 = audio.mapToItem(bar, 0, 0).x
+            var batteryX0 = battery.mapToItem(bar, 0, 0).x
+            for (var step = 1; step <= 4; step++) {
+                tray.width = 27 + step * 27
+                compare(audio.mapToItem(bar, 0, 0).x, audioX0)
+                compare(battery.mapToItem(bar, 0, 0).x, batteryX0)
+                var islandLeft = rightIsland.x
+                var islandRight = rightIsland.x + rightIsland.width
+                verify(tray.mapToItem(bar, 0, 0).x >= islandLeft)
+                verify(battery.mapToItem(bar, 0, 0).x + battery.width <= islandRight)
+            }
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "tst_right_island_tray.qml"
+            fixture.write_text(qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_per_monitor_reveal_held_refcount(self):
         source = SOURCE.read_text()
         adjust_fn = extract_qml_function(source, "function adjustCenterRevealHeld(delta)")
