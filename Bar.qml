@@ -11,6 +11,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "BarModel.js" as BarModel
 import "displays" as Displays
+import "widgets" as Widgets
 
 Item {
   id: root
@@ -1974,6 +1975,9 @@ Item {
   Displays.DisplayService { id: displayServiceItem; bar: root }
   Component { id: displaysWidgetComponent; Displays.DisplaysWidget { } }
 
+  // Workspaces: Dicey Bar's own switcher takes over `omarchy.workspaces`.
+  Component { id: workspacesWidgetComponent; Widgets.Workspaces { } }
+
   component DragGhostPanel: PanelWindow {
     id: ghostWindow
 
@@ -2432,6 +2436,7 @@ Item {
       // Dicey Bar's built-in Displays panel takes over `omarchy.monitor` and
       // also answers the standalone `dicey.displays` id.
       if (root.isDisplaysWidgetId(registryName)) return displaysWidgetComponent
+      if (registryName === "omarchy.workspaces") return workspacesWidgetComponent
       return w[registryName] ? w[registryName].component : null
     }
     readonly property bool qmlCustom: customType === "qml"
