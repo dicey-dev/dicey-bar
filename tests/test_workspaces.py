@@ -88,6 +88,7 @@ TestCase {
     name: "WorkspaceTileStyle"
 
     readonly property color fg: "#e0def4"
+    readonly property color bg: "#191724"
     readonly property color ac: "#c4a7e7"
 
     function rgba(base, alpha) { return Qt.rgba(base.r, base.g, base.b, alpha) }
@@ -99,56 +100,117 @@ TestCase {
             what + ": " + a + " != " + e)
     }
 
-    function test_focused_is_frosted_accent() {
-        var rest = Model.tileStyle(fg, ac, true, false, false)
-        sameColor(rest.fill, rgba(ac, 0.34), "focused fill")
-        sameColor(rest.textColor, fg, "focused numeral")
+    function mix(from, to, t) {
+        return Qt.rgba(from.r + (to.r - from.r) * t, from.g + (to.g - from.g) * t,
+            from.b + (to.b - from.b) * t, 1)
+    }
+
+    function test_focused_is_solid_accent_with_contrast_numeral() {
+        var rest = Model.tileStyle(fg, bg, ac, true, false, false)
+        sameColor(rest.fill, rgba(ac, 1), "focused fill")
+        sameColor(rest.textColor, Model.contrastText(rest.fill, bg, fg), "focused numeral")
+        sameColor(rest.textColor, rgba(bg, 1), "focused numeral inverts to bar background")
         compare(rest.bold, true)
 
-        var hover = Model.tileStyle(fg, ac, true, true, true)
-        sameColor(hover.fill, rgba(ac, 0.42), "focused hover fill")
-        sameColor(hover.textColor, fg, "focused hover numeral")
+        var hover = Model.tileStyle(fg, bg, ac, true, true, true)
+        sameColor(hover.fill, mix(ac, fg, 0.10), "focused hover fill")
+        sameColor(hover.textColor, Model.contrastText(hover.fill, bg, fg), "focused hover numeral")
         compare(hover.bold, true)
     }
 
     function test_occupied_is_matte_well() {
-        var rest = Model.tileStyle(fg, ac, false, true, false)
-        sameColor(rest.fill, rgba(fg, 0.11), "occupied fill")
-        sameColor(rest.textColor, fg, "occupied numeral")
+        var rest = Model.tileStyle(fg, bg, ac, false, true, false)
+        sameColor(rest.fill, rgba(fg, 0.10), "occupied fill")
+        sameColor(rest.textColor, rgba(fg, 0.88), "occupied numeral")
         compare(rest.bold, false)
 
-        var hover = Model.tileStyle(fg, ac, false, true, true)
-        sameColor(hover.fill, rgba(fg, 0.17), "occupied hover fill")
+        var hover = Model.tileStyle(fg, bg, ac, false, true, true)
+        sameColor(hover.fill, rgba(fg, 0.18), "occupied hover fill")
+        sameColor(hover.textColor, rgba(fg, 1.0), "occupied hover numeral")
         compare(hover.bold, false)
     }
 
     function test_empty_is_clear_with_whisper_hover() {
-        var rest = Model.tileStyle(fg, ac, false, false, false)
+        var rest = Model.tileStyle(fg, bg, ac, false, false, false)
         compare(Qt.color(rest.fill).a, 0)
         sameColor(rest.textColor, rgba(fg, 0.28), "empty numeral")
         compare(rest.bold, false)
 
-        var hover = Model.tileStyle(fg, ac, false, false, true)
+        var hover = Model.tileStyle(fg, bg, ac, false, false, true)
         sameColor(hover.fill, rgba(fg, 0.06), "empty hover fill")
         sameColor(hover.textColor, rgba(fg, 0.65), "empty hover numeral")
     }
 
     function test_clear_states_keep_the_foreground_hue() {
         // Fading to transparent black would dip the pill through grey.
-        sameColor(Model.tileStyle(fg, ac, false, false, false).fill, rgba(fg, 0), "empty fill hue")
+        sameColor(Model.tileStyle(fg, bg, ac, false, false, false).fill, rgba(fg, 0), "empty fill hue")
     }
 
     function test_tiles_are_borderless() {
         var states = [
-            Model.tileStyle(fg, ac, true, true, false),
-            Model.tileStyle(fg, ac, false, true, true),
-            Model.tileStyle(fg, ac, false, false, false)
+            Model.tileStyle(fg, bg, ac, true, true, false),
+            Model.tileStyle(fg, bg, ac, false, true, true),
+            Model.tileStyle(fg, bg, ac, false, false, false)
         ]
         for (var i = 0; i < states.length; i++) {
             compare(states[i].borderColor, undefined)
             compare(states[i].borderWidth, undefined)
             compare(states[i].highlight, undefined)
         }
+    }
+}
+"""
+
+CONTRAST_QML = r"""
+import QtQuick
+import QtTest
+import "MODEL" as Model
+
+TestCase {
+    name: "WorkspaceContrast"
+
+    function sameColor(actual, expected, what) {
+        var a = Qt.color(actual), e = Qt.color(expected)
+        verify(Math.abs(a.r - e.r) < 0.002 && Math.abs(a.g - e.g) < 0.002
+            && Math.abs(a.b - e.b) < 0.002 && Math.abs(a.a - e.a) < 0.002,
+            what + ": " + a + " != " + e)
+    }
+
+    function check(bgHex, fgHex, acHex, expected, what) {
+        var bg = Qt.color(bgHex), fg = Qt.color(fgHex), ac = Qt.color(acHex)
+        var focused = Model.tileStyle(fg, bg, ac, true, true, false)
+        var text = focused.textColor
+        sameColor(text, expected === "bg" ? bg : expected === "fg" ? fg : expected, what)
+        verify(Model.contrastRatio(focused.fill, text) >= 4.5,
+            what + " ratio " + Model.contrastRatio(focused.fill, text))
+        return Model.contrastRatio(focused.fill, text)
+    }
+
+    function test_luminance_and_ratio_follow_wcag() {
+        compare(Model.relativeLuminance(Qt.color("#000000")), 0)
+        fuzzyCompare(Model.relativeLuminance(Qt.color("#ffffff")), 1, 1e-9)
+        fuzzyCompare(Model.contrastRatio(Qt.color("#000000"), Qt.color("#ffffff")), 21, 1e-9)
+        fuzzyCompare(Model.contrastRatio(Qt.color("#ffffff"), Qt.color("#000000")), 21, 1e-9)
+    }
+
+    function test_muted_dark_theme_uses_bar_background() {
+        var ratio = check("#0c0b0c", "#FAFCFB", "#b59790", "bg", "muted dark")
+        verify(ratio > 7, "muted dark ratio " + ratio)
+    }
+
+    function test_saturated_dark_theme_uses_bar_background() {
+        check("#1a1b26", "#c0caf5", "#7aa2f7", "bg", "saturated dark")
+    }
+
+    function test_light_pastel_theme_falls_back_to_dark_ink() {
+        var bg = Qt.color("#faf4ed"), fg = Qt.color("#575279"), ac = Qt.color("#d7827e")
+        verify(Model.contrastRatio(ac, bg) < 4.5 && Model.contrastRatio(ac, fg) < 4.5,
+            "neither theme color reaches AA on the pastel accent")
+        check("#faf4ed", "#575279", "#d7827e", Qt.rgba(0.07, 0.07, 0.08, 1), "light pastel")
+    }
+
+    function test_dark_accent_on_light_theme_uses_bar_background() {
+        check("#faf4ed", "#2e3440", "#2e3440", "bg", "dark accent on light")
     }
 }
 """
@@ -259,7 +321,7 @@ class WorkspacesWiringTest(unittest.TestCase):
         self.assertIn('import "WorkspacesModel.js" as Model', source)
         self.assertIn("labelVisible: false", source)
         self.assertIn("text: Model.label(workspaceId, root.slots)", source)
-        self.assertIn("Model.tileStyle(root.fg, root.ac, shown, occupied, tooltipHovered)", source)
+        self.assertIn("Model.tileStyle(root.fg, root.bg, root.ac, shown, occupied, tooltipHovered)", source)
         for binding in (
             "color: tileButton.tileStyle.fill",
             "width: root.metrics.tileWidth",
@@ -276,6 +338,7 @@ class WorkspacesWiringTest(unittest.TestCase):
             self.assertIn(binding, source)
         self.assertIn("root.bar ? root.bar.barForeground : Commons.Color.bar.text", source)
         self.assertIn("readonly property color ac: Commons.Color.accent", source)
+        self.assertIn("readonly property color bg: root.bar ? root.bar.background : Commons.Color.bar.background", source)
         self.assertIn("Model.tileMetrics(root.barSize, Style.space(2), Style.bar.iconCanvas, Style.font.body", source)
         # Borderless pills: no frame or inner highlight to animate.
         for gone in ("border.width", "border.color", "borderColor", "tileStyle.highlight"):
@@ -291,6 +354,10 @@ class WorkspacesModelTest(unittest.TestCase):
 
     def test_tile_styles(self):
         result = run_qml_test(STYLE_QML, "tile_styles")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_contrast_text(self):
+        result = run_qml_test(CONTRAST_QML, "contrast_text")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_tile_metrics(self):
