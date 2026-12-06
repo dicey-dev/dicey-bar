@@ -462,6 +462,83 @@ Item {{
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_center_flanks_inject_fixed_edge_and_in_tray_section(self):
+        source = SOURCE.read_text()
+        inject_fn = extract_qml_function(source, "function injectProps()")
+
+        before_block = re.search(r"id: beforeAnchor\n(.*?)\n      \}", source, re.S)
+        after_block = re.search(r"id: afterAnchor\n(.*?)\n      \}", source, re.S)
+        tray_block = re.search(r"id: traySectionComponent\n(.*?)\n  \}", source, re.S)
+        self.assertIsNotNone(before_block, "beforeAnchor block not found in Bar.qml")
+        self.assertIsNotNone(after_block, "afterAnchor block not found in Bar.qml")
+        self.assertIsNotNone(tray_block, "traySectionComponent block not found in Bar.qml")
+
+        self.assertIn('fixedEdge: "end"', before_block.group(1))
+        self.assertIn("inTraySection: islandCenterRoot.island.anchor.length > 0", before_block.group(1))
+        self.assertIn('fixedEdge: "start"', after_block.group(1))
+        self.assertIn("inTraySection: islandCenterRoot.island.anchor.length > 0", after_block.group(1))
+        self.assertIn("inTraySection: true", tray_block.group(1))
+
+        qml = f"""
+import QtQuick
+import QtTest
+
+Item {{
+    id: root
+    property Item activeItem: fakeIndicators
+    property string moduleName: "omarchy.indicators"
+    property var moduleSettings: ({{}})
+    property string fixedEdge: "end"
+    property bool inTraySection: true
+    {inject_fn}
+
+    Item {{
+        id: fakeIndicators
+        property QtObject bar: null
+        property string moduleName: ""
+        property var settings: ({{}})
+        property string fixedEdge: "center"
+        property bool inTraySection: false
+        property string edgeSeenWhenBarSet: ""
+        property bool traySeenWhenBarSet: false
+        readonly property bool revealInactiveIndicators: inTraySection
+
+        onBarChanged: {{
+            if (bar) {{
+                edgeSeenWhenBarSet = fixedEdge
+                traySeenWhenBarSet = inTraySection
+            }}
+        }}
+    }}
+
+    TestCase {{
+        name: "CenterFlankIndicatorProps"
+        function test_injects_fixed_edge_and_in_tray_ahead_of_bar() {{
+            root.injectProps()
+            compare(fakeIndicators.bar, root)
+            compare(fakeIndicators.edgeSeenWhenBarSet, "end")
+            compare(fakeIndicators.traySeenWhenBarSet, true)
+            compare(fakeIndicators.revealInactiveIndicators, true)
+
+            root.fixedEdge = "start"
+            root.inTraySection = false
+            root.injectProps()
+            compare(fakeIndicators.fixedEdge, "start")
+            compare(fakeIndicators.revealInactiveIndicators, false)
+        }}
+    }}
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "tst_center_flank_indicators.qml"
+            fixture.write_text(qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

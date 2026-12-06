@@ -1962,6 +1962,7 @@ Item {
     ModuleList {
       entries: root.layoutEntries("tray")
       region: "tray"
+      inTraySection: true
     }
   }
 
@@ -2097,11 +2098,13 @@ Item {
   component LeftModules: ModuleList {
     entries: root.layoutEntries("left")
     region: "left"
+    fixedEdge: "start"
   }
 
   component RightModules: ModuleList {
     entries: root.layoutEntries("right")
     region: "right"
+    fixedEdge: "end"
   }
 
   // The center sections on a vertical bar: the anchor group centered, the
@@ -2123,6 +2126,7 @@ Item {
       entries: centerRoot.island.before.entries
       regions: centerRoot.island.before.regions
       region: "center"
+      fixedEdge: "end"
       anchors.bottom: verticalAnchor.top
       anchors.horizontalCenter: verticalAnchor.horizontalCenter
     }
@@ -2138,6 +2142,7 @@ Item {
       entries: centerRoot.island.after.entries
       regions: centerRoot.island.after.regions
       region: "center"
+      fixedEdge: "start"
       anchors.top: verticalAnchor.bottom
       anchors.horizontalCenter: verticalAnchor.horizontalCenter
     }
@@ -2214,6 +2219,11 @@ Item {
         entries: islandCenterRoot.island.before.entries
         regions: islandCenterRoot.island.before.regions
         region: "center"
+        fixedEdge: "end"
+        // Hover-revealed flanks already hide their widgets until the island opens,
+        // so tell widgets like Omarchy 4.6's omarchy.indicators not to require a
+        // second hover inside the blank flank.
+        inTraySection: islandCenterRoot.island.anchor.length > 0
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         opacity: islandCenterRoot.flankOpacity
@@ -2247,6 +2257,8 @@ Item {
         entries: islandCenterRoot.island.after.entries
         regions: islandCenterRoot.island.after.regions
         region: "center"
+        fixedEdge: "start"
+        inTraySection: islandCenterRoot.island.anchor.length > 0
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         opacity: islandCenterRoot.flankOpacity
@@ -2341,6 +2353,8 @@ Item {
     // flanks); `region` otherwise.
     property var regions: []
     property string region: ""
+    property string fixedEdge: "center"
+    property bool inTraySection: false
     property bool keepLoaded: false
     property bool layoutVisible: true
 
@@ -2369,6 +2383,8 @@ Item {
             required property int index
             entry: modelData
             region: moduleListRoot.regions[index] || moduleListRoot.region
+            fixedEdge: moduleListRoot.fixedEdge
+            inTraySection: moduleListRoot.inTraySection
           }
         }
       }
@@ -2388,6 +2404,8 @@ Item {
             required property int index
             entry: modelData
             region: moduleListRoot.regions[index] || moduleListRoot.region
+            fixedEdge: moduleListRoot.fixedEdge
+            inTraySection: moduleListRoot.inTraySection
           }
         }
       }
@@ -2399,6 +2417,8 @@ Item {
 
     required property var entry
     property string region: ""
+    property string fixedEdge: "center"
+    property bool inTraySection: false
     readonly property string moduleName: root.entryId(entry)
     readonly property var moduleSettings: root.entrySettings(entry)
     readonly property string customType: root.customModuleType(entry)
@@ -2509,6 +2529,13 @@ Item {
       parent: host || slot
       active: !!host
       sourceComponent: traySectionComponent
+    }
+
+    Binding {
+      target: traySectionLoader.item
+      property: "fixedEdge"
+      when: !!traySectionLoader.item
+      value: slot.hostsTraySection && "sectionEdge" in slot.activeItem ? slot.activeItem.sectionEdge : "center"
     }
 
     // Soft upward spotlight illuminating the clicked icon above its active rail.
@@ -2701,10 +2728,16 @@ Item {
 
     onActiveItemChanged: Qt.callLater(injectProps)
     onModuleSettingsChanged: injectProps()
+    onFixedEdgeChanged: injectProps()
+    onInTraySectionChanged: injectProps()
 
     function injectProps() {
       var target = activeItem
       if (!target) return
+      // Ahead of bar: a widget can start laying itself out the moment it has
+      // a bar, as omarchy.indicators does when reporting active states.
+      if ("fixedEdge" in target) target.fixedEdge = fixedEdge
+      if ("inTraySection" in target) target.inTraySection = inTraySection
       if ("bar" in target) target.bar = root
       if ("moduleName" in target) target.moduleName = moduleName
       if ("settings" in target) target.settings = moduleSettings
