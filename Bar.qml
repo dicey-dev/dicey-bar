@@ -113,6 +113,7 @@ Item {
   property var activePopout: null
   property var barDragSource: null
   property var barDragTarget: null
+  property string barDragTargetRegion: ""
   property var barDragTargetGeometry: null
   property bool barDragAfter: false
   property var barDragWindow: null
@@ -219,6 +220,7 @@ Item {
     barDragScreen = null
     barDragImageUrl = ""
     barDragTarget = null
+    barDragTargetRegion = ""
     barDragTargetGeometry = null
     barDragAfter = false
     barDragSceneX = 0
@@ -246,31 +248,56 @@ Item {
     return windowScreenPoint(scenePoint, barDragWindow)
   }
 
-  function dropMarkerRect(slot, after) {
-    if (!slot) return null
+  function dropMarkerRect(drop) {
+    if (!drop) return null
 
-    try {
-      var slotPoint = slot.mapToItem(null, 0, 0)
-      var screenPoint = barDragScreenPoint(slotPoint)
-      var thickness = Style.spacing.xs
+    var thickness = Style.spacing.xs
+    if (drop.slot) {
+      try {
+        var slot = drop.slot
+        var slotPoint = slot.mapToItem(null, 0, 0)
+        var screenPoint = barDragScreenPoint(slotPoint)
+        if (vertical) {
+          return {
+            x: screenPoint.x,
+            y: screenPoint.y + (drop.after ? slot.height : 0) - thickness / 2,
+            width: slot.width,
+            height: thickness
+          }
+        }
+
+        return {
+          x: screenPoint.x + (drop.after ? slot.width : 0) - thickness / 2,
+          y: screenPoint.y,
+          width: thickness,
+          height: slot.height
+        }
+      } catch (e) {
+        return null
+      }
+    }
+
+    if (drop.rect) {
+      var rect = drop.rect
+      var zoneScreen = barDragScreenPoint({ x: rect.x, y: rect.y })
       if (vertical) {
         return {
-          x: screenPoint.x,
-          y: screenPoint.y + (after ? slot.height : 0) - thickness / 2,
-          width: slot.width,
+          x: zoneScreen.x,
+          y: zoneScreen.y + rect.height / 2 - thickness / 2,
+          width: rect.width,
           height: thickness
         }
       }
 
       return {
-        x: screenPoint.x + (after ? slot.width : 0) - thickness / 2,
-        y: screenPoint.y,
+        x: zoneScreen.x + rect.width / 2 - thickness / 2,
+        y: zoneScreen.y,
         width: thickness,
-        height: slot.height
+        height: rect.height
       }
-    } catch (e) {
-      return null
     }
+
+    return null
   }
 
   // Split the screen along its diagonals (in normalized space, so widescreens
@@ -736,7 +763,6 @@ Item {
       var slot = moduleSlots[i]
       if (!slot || slot.activeItem !== owner) continue
       var isFlank = slot.region === "centerBegin" || slot.region === "centerEnd"
-        || (slot.region === "center" && root.centerAnchor !== "" && slot.moduleName !== root.centerAnchor)
       return isFlank ? slotWindow(slot) : null
     }
     return null
@@ -869,7 +895,13 @@ Item {
       // The center island's lists (centerIsland) hold the same entry objects;
       // swap the new one in there too, so slots built later see it. Edited in
       // place, so no list is rebuilt.
-      var lists = [root.centerIsland.before.entries, root.centerIsland.anchor, root.centerIsland.after.entries]
+      var lists = [
+        root.centerIsland.before.entries,
+        root.centerIsland.centerBefore,
+        root.centerIsland.anchor,
+        root.centerIsland.centerAfter,
+        root.centerIsland.after.entries
+      ]
       for (var l = 0; l < lists.length; l++) {
         var at = lists[l].indexOf(previous)
         if (at !== -1) lists[l][at] = change.entry
@@ -1165,6 +1197,16 @@ Item {
     return changed
   }
 
+  function zoneRectInScene(item) {
+    if (!item || !item.visible || item.width <= 0 || item.height <= 0) return null
+    try {
+      var pt = item.mapToItem(null, 0, 0)
+      return { x: pt.x, y: pt.y, width: item.width, height: item.height }
+    } catch (e) {
+      return null
+    }
+  }
+
   function moduleDropAtScene(scenePoint, sourceSlot) {
     var sourceWindow = root.slotWindow(sourceSlot) || root.barDragWindow
     if (sourceWindow && sourceWindow.contentItem) {
@@ -1192,6 +1234,7 @@ Item {
 
       candidates.push({
         slot: slot,
+        region: slot.region,
         x: slotPoint.x,
         y: slotPoint.y,
         width: slot.width,
@@ -1199,7 +1242,13 @@ Item {
       })
     }
 
-    return BarModel.nearestDropTarget(candidates, scenePoint, root.vertical)
+    var zones = sourceWindow ? {
+      begin: zoneRectInScene(sourceWindow.centerBeginZoneItem),
+      center: zoneRectInScene(sourceWindow.centerBoxZoneItem),
+      end: zoneRectInScene(sourceWindow.centerEndZoneItem)
+    } : null
+
+    return BarModel.resolveDropTarget(candidates, zones, scenePoint, root.vertical)
   }
 
   function visibleModuleSlot(region, name, sourceSlot) {
@@ -1213,6 +1262,16 @@ Item {
     }
 
     return null
+  }
+
+  function firstVisibleModuleName(region, sourceSlot) {
+    var entries = layoutEntries(region)
+    for (var i = 0; i < entries.length; i++) {
+      var name = entryId(entries[i])
+      if (visibleModuleSlot(region, name, sourceSlot)) return name
+    }
+
+    return ""
   }
 
   function nextVisibleModuleName(region, afterName, sourceSlot) {
@@ -1231,11 +1290,20 @@ Item {
     return ""
   }
 
-  function dropBarModuleAtTarget(sourceSlot, targetSlot, afterTarget) {
-    if (!sourceSlot || !targetSlot) return false
+  function dropBarModuleAtTarget(sourceSlot, targetSlot, targetRegion, afterTarget) {
+    if (!sourceSlot) return false
 
-    var beforeName = afterTarget ? nextVisibleModuleName(targetSlot.region, targetSlot.moduleName, sourceSlot) : targetSlot.moduleName
-    return dropBarModule(sourceSlot, targetSlot.region, beforeName)
+    if (targetSlot) {
+      var beforeName = afterTarget ? nextVisibleModuleName(targetSlot.region, targetSlot.moduleName, sourceSlot) : targetSlot.moduleName
+      return dropBarModule(sourceSlot, targetSlot.region, beforeName)
+    }
+
+    if (targetRegion) {
+      var zoneBeforeName = afterTarget ? "" : firstVisibleModuleName(targetRegion, sourceSlot)
+      return dropBarModule(sourceSlot, targetRegion, zoneBeforeName)
+    }
+
+    return false
   }
 
   function moduleTargetClickable(target) {
@@ -1519,8 +1587,12 @@ Item {
     property bool panelCenterExpanded: false
     property bool panelCenterRevealHeld: false
     property bool _countedRevealHeld: false
+    property var centerBeginZoneItem: null
+    property var centerBoxZoneItem: null
+    property var centerEndZoneItem: null
     readonly property bool panelHasActivePopout: root.activePopoutIslandRegion(barWindow) !== ""
     readonly property bool panelHasCenterFlankPopout: root.sameWindow(root.centerFlankOwnerWindow(root.activePopout), barWindow)
+    readonly property bool widgetDragActive: root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)
 
     function _syncRevealHeldCount() {
       var want = panelCenterRevealHeld
@@ -1548,7 +1620,7 @@ Item {
         // before the ease-out animation clock starts (no dropped opening frames).
         Qt.callLater(function() {
           if (barWindow && barWindow.panelCenterRevealHeld
-              && (barWindow.panelCenterHovered || barWindow.panelHasCenterFlankPopout))
+              && (barWindow.panelCenterHovered || barWindow.panelHasCenterFlankPopout || barWindow.widgetDragActive))
             barWindow.panelCenterExpanded = true
         })
       }
@@ -1579,17 +1651,22 @@ Item {
 
     onPanelHasCenterFlankPopoutChanged: {
       if (panelHasCenterFlankPopout) expandCenter()
-      else if (!panelCenterHovered && !panelBarHovered && !panelHasActivePopout) panelCenterRevealTimer.restart()
+      else if (!panelCenterHovered && !panelBarHovered && !panelHasActivePopout && !widgetDragActive) panelCenterRevealTimer.restart()
     }
 
     onPanelHasActivePopoutChanged: {
-      if (!panelHasActivePopout && !panelCenterHovered && !panelBarHovered) panelCenterRevealTimer.restart()
+      if (!panelHasActivePopout && !panelCenterHovered && !panelBarHovered && !widgetDragActive) panelCenterRevealTimer.restart()
+    }
+
+    onWidgetDragActiveChanged: {
+      if (widgetDragActive) expandCenter()
+      else if (!panelCenterHovered && !panelBarHovered && !panelHasActivePopout) panelCenterRevealTimer.restart()
     }
 
     Timer {
       id: panelCenterRevealTimer
       interval: 120
-      onTriggered: if (!barWindow.panelCenterHovered && !barWindow.panelBarHovered && !barWindow.panelHasActivePopout) barWindow.collapseCenter()
+      onTriggered: if (!barWindow.panelCenterHovered && !barWindow.panelBarHovered && !barWindow.panelHasActivePopout && !barWindow.widgetDragActive) barWindow.collapseCenter()
     }
 
     // Keep panelCenterRevealHeld true until the collapse glide finishes so
@@ -1830,7 +1907,7 @@ Item {
         // per-frame TransformWatcher updates on center-island panels.
         Rectangle {
           id: centerIsland
-          visible: centerModules.entries.length > 0
+          visible: centerModules.entries.length > 0 || centerModules.dragTrayActive === true
           width: centerModules.visualWidth + Style.space(20)
           height: parent.height - Style.space(2)
           radius: Style.space(6)
@@ -1838,7 +1915,9 @@ Item {
           border.width: 1
           border.color: centerModules.width > 0 && horizontalBarRoot.activePopoutRegion === "center"
             ? root.dockedIslandBorderColor : "transparent"
-          anchors.centerIn: parent
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.horizontalCenterOffset: Math.round(centerModules.visualCenterOffset)
+          anchors.verticalCenter: parent.verticalCenter
           z: 0
 
           Behavior on border.color {
@@ -1874,7 +1953,7 @@ Item {
         IslandCenterModules {
           id: centerModules
           barWindowRef: barWindow
-          visible: entries.length > 0
+          visible: entries.length > 0 || dragTrayActive
           anchors.centerIn: parent
           z: 1
         }
@@ -2111,13 +2190,32 @@ Item {
     fixedEdge: "end"
   }
 
-  // The center sections on a vertical bar: the anchor group centered, the
-  // flanks (BarModel.centerIsland) above and below it, always shown.
+  // The center sections on a vertical bar: `center` stays anchored around
+  // `centerAnchor` (or centered as a group), with `centerBegin` and `centerEnd`
+  // above and below it, always shown.
   component CenterModules: Item {
     id: centerRoot
 
     property var barWindowRef: null
     readonly property var island: root.centerIsland
+    readonly property bool dragTrayActive: barWindowRef ? barWindowRef.widgetDragActive : false
+    readonly property real dragPocketExtent: Math.max(Style.bar.iconSlot, Style.space(24))
+    readonly property real restingHeight: verticalCenterBefore.height + verticalAnchor.height + verticalCenterAfter.height
+
+    Component.onCompleted: {
+      if (barWindowRef) {
+        barWindowRef.centerBeginZoneItem = verticalBeginZone
+        barWindowRef.centerBoxZoneItem = verticalCenterBoxZone
+        barWindowRef.centerEndZoneItem = verticalEndZone
+      }
+    }
+    Component.onDestruction: {
+      if (barWindowRef) {
+        if (barWindowRef.centerBeginZoneItem === verticalBeginZone) barWindowRef.centerBeginZoneItem = null
+        if (barWindowRef.centerBoxZoneItem === verticalCenterBoxZone) barWindowRef.centerBoxZoneItem = null
+        if (barWindowRef.centerEndZoneItem === verticalEndZone) barWindowRef.centerEndZoneItem = null
+      }
+    }
 
     CenterGestureArea { anchors.fill: parent }
 
@@ -2125,10 +2223,51 @@ Item {
       onHoveredChanged: if (centerRoot.barWindowRef) centerRoot.barWindowRef.setCenterHovered(hovered)
     }
 
+    Item {
+      id: verticalCenterBoxZone
+      readonly property bool emptyDragPocket: centerRoot.dragTrayActive && centerRoot.restingHeight <= 0
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: parent.width
+      y: emptyDragPocket ? Math.round((parent.height - height) / 2) : (verticalAnchor.y - verticalCenterBefore.height)
+      height: emptyDragPocket ? centerRoot.dragPocketExtent : centerRoot.restingHeight
+    }
+
+    Item {
+      id: verticalBeginZone
+      anchors.bottom: verticalCenterBoxZone.top
+      anchors.bottomMargin: centerRoot.dragTrayActive ? Style.space(4) : 0
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: parent.width
+      height: centerRoot.dragTrayActive ? Math.max(verticalBefore.height, centerRoot.dragPocketExtent) : verticalBefore.height
+
+      Rectangle {
+        visible: centerRoot.dragTrayActive
+        anchors.fill: parent
+        anchors.margins: Style.space(2)
+        radius: Style.space(4)
+        color: root.barDragTargetRegion === "centerBegin"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.07)
+        border.width: 1
+        border.color: root.barDragTargetRegion === "centerBegin"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.22)
+      }
+
+      ModuleList {
+        id: verticalBefore
+        entries: centerRoot.island.before.entries
+        regions: centerRoot.island.before.regions
+        region: "centerBegin"
+        fixedEdge: "end"
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+      }
+    }
+
     ModuleList {
-      id: verticalBefore
-      entries: centerRoot.island.before.entries
-      regions: centerRoot.island.before.regions
+      id: verticalCenterBefore
+      entries: centerRoot.island.centerBefore
       region: "center"
       fixedEdge: "end"
       anchors.bottom: verticalAnchor.top
@@ -2143,41 +2282,102 @@ Item {
     }
 
     ModuleList {
-      entries: centerRoot.island.after.entries
-      regions: centerRoot.island.after.regions
+      id: verticalCenterAfter
+      entries: centerRoot.island.centerAfter
       region: "center"
       fixedEdge: "start"
       anchors.top: verticalAnchor.bottom
       anchors.horizontalCenter: verticalAnchor.horizontalCenter
     }
+
+    Item {
+      id: verticalEndZone
+      anchors.top: verticalCenterBoxZone.bottom
+      anchors.topMargin: centerRoot.dragTrayActive ? Style.space(4) : 0
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: parent.width
+      height: centerRoot.dragTrayActive ? Math.max(verticalAfter.height, centerRoot.dragPocketExtent) : verticalAfter.height
+
+      Rectangle {
+        visible: centerRoot.dragTrayActive
+        anchors.fill: parent
+        anchors.margins: Style.space(2)
+        radius: Style.space(4)
+        color: root.barDragTargetRegion === "centerEnd"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.07)
+        border.width: 1
+        border.color: root.barDragTargetRegion === "centerEnd"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.22)
+      }
+
+      ModuleList {
+        id: verticalAfter
+        entries: centerRoot.island.after.entries
+        regions: centerRoot.island.after.regions
+        region: "centerEnd"
+        fixedEdge: "start"
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+      }
+    }
   }
 
-  // A compact variant of CenterModules for the floating island. Unlike the
-  // stock full-width center region, this item keeps a fixed center anchor box
-  // while its flanks reveal smoothly via constant-position clip curtains, so
-  // neither the anchor nor flank widgets move during expansion and zero
-  // TransformWatchers fire per frame.
+  // A compact variant of CenterModules for the floating island. `center` stays
+  // always visible at rest (pinned around `centerAnchor` when set, or centered
+  // as one group), while `centerBegin` and `centerEnd` reveal smoothly via
+  // constant-position clip curtains. The sibling `centerIsland` pill hugs each
+  // side's actual width so neither the anchor nor resting `center` widgets
+  // shift during expansion and zero TransformWatchers fire per frame.
   component IslandCenterModules: Item {
     id: islandCenterRoot
 
     property var barWindowRef: null
     property bool ready: false
-    Component.onCompleted: Qt.callLater(function() { ready = true })
+    Component.onCompleted: {
+      if (barWindowRef) {
+        barWindowRef.centerBeginZoneItem = beforeFlank
+        barWindowRef.centerBoxZoneItem = centerBoxZone
+        barWindowRef.centerEndZoneItem = afterFlank
+      }
+      Qt.callLater(function() { ready = true })
+    }
+    Component.onDestruction: {
+      if (barWindowRef) {
+        if (barWindowRef.centerBeginZoneItem === beforeFlank) barWindowRef.centerBeginZoneItem = null
+        if (barWindowRef.centerBoxZoneItem === centerBoxZone) barWindowRef.centerBoxZoneItem = null
+        if (barWindowRef.centerEndZoneItem === afterFlank) barWindowRef.centerEndZoneItem = null
+      }
+    }
 
     readonly property var island: root.centerIsland
     // Every entry the island can show, so it hides only when all are gone.
-    readonly property var entries: island.before.entries.concat(island.anchor, island.after.entries)
-    // At rest the island hugs the anchor group. Once hovered on THIS monitor,
-    // reveal equal room on both sides so the island grows symmetrically around
-    // the anchor without moving it off the physical display center.
-    readonly property bool flanksExpanded: (barWindowRef ? barWindowRef.panelCenterExpanded : false) || centerAnchorModules.width <= 0
+    readonly property var entries: island.before.entries.concat(island.centerBefore, island.anchor, island.centerAfter, island.after.entries)
+    readonly property bool dragTrayActive: barWindowRef ? barWindowRef.widgetDragActive : false
+    readonly property real dragPocketWidth: Math.max(Style.bar.iconSlot, Style.space(24))
+    readonly property real dragPocketGap: dragTrayActive ? Style.space(4) : 0
+    readonly property real restingWidth: centerBeforeModules.width + centerAnchorModules.width + centerAfterModules.width
+    // At rest the island hugs `center`. Once hovered or during a widget drag on
+    // THIS monitor, reveal `centerBegin` and `centerEnd` on their own sides
+    // without moving `centerAnchor` off the physical display center.
+    readonly property bool flanksExpanded: (barWindowRef ? barWindowRef.panelCenterExpanded : false) || restingWidth <= 0
     property real flankProgress: flanksExpanded ? 1 : 0
     readonly property bool flanksVisible: (barWindowRef ? barWindowRef.panelCenterRevealHeld : false) || flanksExpanded || flankProgress > 0.001
     readonly property real flankOpacity: Math.max(0, Math.min(1, (flankProgress - 0.08) / 0.92))
-    readonly property real flankWidth: Math.max(beforeAnchor.width, afterAnchor.width) * flankProgress
+    readonly property real beforeFlankTargetWidth: dragTrayActive ? Math.max(beforeAnchor.width, dragPocketWidth) : beforeAnchor.width
+    readonly property real afterFlankTargetWidth: dragTrayActive ? Math.max(afterAnchor.width, dragPocketWidth) : afterAnchor.width
+    readonly property real beforeFlankWidth: beforeFlankTargetWidth * flankProgress
+    readonly property real afterFlankWidth: afterFlankTargetWidth * flankProgress
+    readonly property real emptyCenterHalf: centerBoxZone.emptyDragPocket ? dragPocketWidth / 2 : 0
+    readonly property real beforeGapWidth: beforeFlankWidth > 0 ? dragPocketGap * flankProgress : 0
+    readonly property real afterGapWidth: afterFlankWidth > 0 ? dragPocketGap * flankProgress : 0
     property real animatedAnchorWidth: centerAnchorModules.width
-    readonly property real visualWidth: flankWidth * 2 + animatedAnchorWidth
-    readonly property bool hovered: beforeFlankHover.hovered || centerAnchorHover.hovered || afterFlankHover.hovered
+    readonly property real visualLeftExtent: animatedAnchorWidth / 2 + centerBeforeModules.width + emptyCenterHalf + beforeFlankWidth + beforeGapWidth
+    readonly property real visualRightExtent: animatedAnchorWidth / 2 + centerAfterModules.width + emptyCenterHalf + afterFlankWidth + afterGapWidth
+    readonly property real visualWidth: visualLeftExtent + visualRightExtent
+    readonly property real visualCenterOffset: (visualRightExtent - visualLeftExtent) / 2
+    readonly property bool hovered: beforeFlankHover.hovered || centerBeforeHover.hovered || centerAnchorHover.hovered || centerAfterHover.hovered || afterFlankHover.hovered
 
     Behavior on flankProgress {
       enabled: islandCenterRoot.ready
@@ -2197,22 +2397,83 @@ Item {
       }
     }
 
-    // Keep implicitWidth tied to the anchor (or flanks when anchor is absent)
-    // so hovering flanks never resizes this item or shifts child screen coords.
-    implicitWidth: centerAnchorModules.width > 0 ? centerAnchorModules.width : flankWidth * 2
-    implicitHeight: Math.max(beforeAnchor.height, centerAnchorModules.height, afterAnchor.height)
+    // Keep implicitWidth tied to resting `center` (or flanks/drag pockets when
+    // `center` is absent) so hovering flanks never resizes this item or shifts
+    // child coords, and an empty center island still opens drop pockets on drag.
+    implicitWidth: restingWidth > 0 ? restingWidth : (beforeFlankWidth + afterFlankWidth + (centerBoxZone.emptyDragPocket ? dragPocketWidth : 0))
+    implicitHeight: Math.max(
+      beforeAnchor.height,
+      centerBeforeModules.height,
+      centerAnchorModules.height,
+      centerAfterModules.height,
+      afterAnchor.height,
+      dragTrayActive ? root.barSize : 0
+    )
     width: implicitWidth
     height: implicitHeight
 
     Item {
-      id: beforeFlank
-      anchors.right: centerAnchorModules.left
+      id: centerBoxZone
+      readonly property bool emptyDragPocket: islandCenterRoot.dragTrayActive && islandCenterRoot.restingWidth <= 0
+      x: emptyDragPocket ? Math.round((parent.width - width) / 2) : (centerAnchorModules.x - centerBeforeModules.width)
+      width: emptyDragPocket ? islandCenterRoot.dragPocketWidth : islandCenterRoot.restingWidth
+      height: parent.height
       anchors.verticalCenter: parent.verticalCenter
-      width: islandCenterRoot.flankWidth
+
+      Rectangle {
+        visible: centerBoxZone.emptyDragPocket
+        anchors.fill: parent
+        anchors.topMargin: Style.space(2)
+        anchors.bottomMargin: Style.space(2)
+        radius: Style.space(4)
+        color: root.barDragTargetRegion === "center"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.07)
+        border.width: 1
+        border.color: root.barDragTargetRegion === "center"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.22)
+      }
+    }
+
+    Item {
+      id: beforeFlank
+      anchors.right: centerBoxZone.left
+      anchors.rightMargin: islandCenterRoot.dragPocketGap * islandCenterRoot.flankProgress
+      anchors.verticalCenter: parent.verticalCenter
+      width: islandCenterRoot.beforeFlankWidth
       height: parent.height
       clip: true
 
       HoverHandler { id: beforeFlankHover }
+
+      Rectangle {
+        id: beforeTrayPocket
+        visible: islandCenterRoot.dragTrayActive && islandCenterRoot.flanksVisible
+        anchors.fill: parent
+        anchors.topMargin: Style.space(2)
+        anchors.bottomMargin: Style.space(2)
+        radius: Style.space(4)
+        opacity: islandCenterRoot.flankOpacity
+        color: root.barDragTargetRegion === "centerBegin"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.07)
+        border.width: 1
+        border.color: root.barDragTargetRegion === "centerBegin"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.22)
+
+        Text {
+          visible: beforeAnchor.width <= 0
+          anchors.centerIn: parent
+          text: "+"
+          textFormat: Text.PlainText
+          font.pixelSize: Style.font.caption
+          color: root.barDragTargetRegion === "centerBegin"
+            ? Commons.Color.accent
+            : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.5)
+        }
+      }
 
       ModuleList {
         id: beforeAnchor
@@ -2222,7 +2483,7 @@ Item {
         keepLoaded: true
         entries: islandCenterRoot.island.before.entries
         regions: islandCenterRoot.island.before.regions
-        region: "center"
+        region: "centerBegin"
         fixedEdge: "end"
         // Hover-revealed flanks already hide their widgets until the island opens,
         // so tell widgets like Omarchy 4.6's omarchy.indicators not to require a
@@ -2235,6 +2496,17 @@ Item {
     }
 
     ModuleList {
+      id: centerBeforeModules
+      entries: islandCenterRoot.island.centerBefore
+      region: "center"
+      fixedEdge: "end"
+      anchors.right: centerAnchorModules.left
+      anchors.verticalCenter: parent.verticalCenter
+
+      HoverHandler { id: centerBeforeHover }
+    }
+
+    ModuleList {
       id: centerAnchorModules
       entries: islandCenterRoot.island.anchor
       region: "center"
@@ -2244,15 +2516,55 @@ Item {
       HoverHandler { id: centerAnchorHover }
     }
 
-    Item {
-      id: afterFlank
+    ModuleList {
+      id: centerAfterModules
+      entries: islandCenterRoot.island.centerAfter
+      region: "center"
+      fixedEdge: "start"
       anchors.left: centerAnchorModules.right
       anchors.verticalCenter: parent.verticalCenter
-      width: islandCenterRoot.flankWidth
+
+      HoverHandler { id: centerAfterHover }
+    }
+
+    Item {
+      id: afterFlank
+      anchors.left: centerBoxZone.right
+      anchors.leftMargin: islandCenterRoot.dragPocketGap * islandCenterRoot.flankProgress
+      anchors.verticalCenter: parent.verticalCenter
+      width: islandCenterRoot.afterFlankWidth
       height: parent.height
       clip: true
 
       HoverHandler { id: afterFlankHover }
+
+      Rectangle {
+        id: afterTrayPocket
+        visible: islandCenterRoot.dragTrayActive && islandCenterRoot.flanksVisible
+        anchors.fill: parent
+        anchors.topMargin: Style.space(2)
+        anchors.bottomMargin: Style.space(2)
+        radius: Style.space(4)
+        opacity: islandCenterRoot.flankOpacity
+        color: root.barDragTargetRegion === "centerEnd"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.07)
+        border.width: 1
+        border.color: root.barDragTargetRegion === "centerEnd"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.22)
+
+        Text {
+          visible: afterAnchor.width <= 0
+          anchors.centerIn: parent
+          text: "+"
+          textFormat: Text.PlainText
+          font.pixelSize: Style.font.caption
+          color: root.barDragTargetRegion === "centerEnd"
+            ? Commons.Color.accent
+            : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.5)
+        }
+      }
 
       ModuleList {
         id: afterAnchor
@@ -2260,7 +2572,7 @@ Item {
         keepLoaded: true
         entries: islandCenterRoot.island.after.entries
         regions: islandCenterRoot.island.after.regions
-        region: "center"
+        region: "centerEnd"
         fixedEdge: "start"
         inTraySection: islandCenterRoot.island.anchor.length > 0
         anchors.left: parent.left
@@ -2690,24 +3002,32 @@ Item {
           root.barDragScreenY = screenPoint.y
 
           var drop = root.moduleDropAtScene(scenePoint, slot)
-          root.barDragTarget = drop ? drop.slot : null
-          root.barDragAfter = drop ? drop.after : false
-          root.barDragTargetGeometry = drop ? root.dropMarkerRect(drop.slot, drop.after) : null
+          root.barDragTarget = drop && drop.slot ? drop.slot : null
+          root.barDragTargetRegion = drop ? (drop.region || (drop.slot ? drop.slot.region : "")) : ""
+          root.barDragAfter = drop ? !!drop.after : false
+          root.barDragTargetGeometry = drop ? root.dropMarkerRect(drop) : null
         }
       }
 
       onReleased: function(mouse) {
         var wasDragging = dragging
         var targetSlot = root.barDragTarget
+        var targetRegion = root.barDragTargetRegion
         var afterTarget = root.barDragAfter
 
-        if (wasDragging) suppressClick = true
+        if (wasDragging) {
+          var finalDrop = root.moduleDropAtScene(slot.mapToItem(null, mouse.x, mouse.y), slot)
+          targetSlot = finalDrop && finalDrop.slot ? finalDrop.slot : null
+          targetRegion = finalDrop ? (finalDrop.region || (finalDrop.slot ? finalDrop.slot.region : "")) : ""
+          afterTarget = finalDrop ? !!finalDrop.after : false
+          suppressClick = true
+        }
 
         dragging = false
         root.clearBarDrag()
 
-        if (wasDragging && targetSlot) {
-          root.dropBarModuleAtTarget(slot, targetSlot, afterTarget)
+        if (wasDragging && (targetSlot || targetRegion)) {
+          root.dropBarModuleAtTarget(slot, targetSlot, targetRegion, afterTarget)
           mouse.accepted = true
         } else if (!wasDragging) {
           mouse.accepted = false

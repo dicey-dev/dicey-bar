@@ -539,6 +539,169 @@ Item {{
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_tight_center_island_pins_anchor_and_hugs_asymmetric_content_and_drag_pockets(self):
+        source = SOURCE.read_text()
+        self.assertIn("readonly property real visualCenterOffset:", source)
+        self.assertIn("anchors.horizontalCenterOffset: Math.round(centerModules.visualCenterOffset)", source)
+        self.assertIn("readonly property bool widgetDragActive:", source)
+        self.assertIn("id: beforeTrayPocket", source)
+        self.assertIn("id: afterTrayPocket", source)
+        self.assertIn("id: centerBeforeModules", source)
+        self.assertIn("id: centerAfterModules", source)
+        self.assertIn("visible: entries.length > 0 || dragTrayActive", source)
+        self.assertIn("visible: centerModules.entries.length > 0 || centerModules.dragTrayActive === true", source)
+        self.assertNotIn("barDragTargetZone", source)
+
+        qml = """
+import QtQuick
+import QtTest
+
+Item {
+    id: bar
+    width: 1000; height: 26
+
+    Rectangle {
+        id: centerIsland
+        width: centerModules.visualWidth + 20
+        height: 24
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: Math.round(centerModules.visualCenterOffset)
+        anchors.verticalCenter: parent.verticalCenter
+    }
+
+    Item {
+        id: centerModules
+        property bool dragTrayActive: false
+        property real dragPocketWidth: 28
+        property real dragPocketGap: dragTrayActive ? 4 : 0
+        property real flankProgress: 0
+        readonly property real restingWidth: centerBeforeModules.width + centerAnchorModules.width + centerAfterModules.width
+        readonly property real beforeFlankTargetWidth: dragTrayActive ? Math.max(beforeAnchor.width, dragPocketWidth) : beforeAnchor.width
+        readonly property real afterFlankTargetWidth: dragTrayActive ? Math.max(afterAnchor.width, dragPocketWidth) : afterAnchor.width
+        readonly property real beforeFlankWidth: beforeFlankTargetWidth * flankProgress
+        readonly property real afterFlankWidth: afterFlankTargetWidth * flankProgress
+        readonly property real emptyCenterHalf: centerBoxZone.emptyDragPocket ? dragPocketWidth / 2 : 0
+        readonly property real beforeGapWidth: beforeFlankWidth > 0 ? dragPocketGap * flankProgress : 0
+        readonly property real afterGapWidth: afterFlankWidth > 0 ? dragPocketGap * flankProgress : 0
+        readonly property real visualLeftExtent: centerAnchorModules.width / 2 + centerBeforeModules.width + emptyCenterHalf + beforeFlankWidth + beforeGapWidth
+        readonly property real visualRightExtent: centerAnchorModules.width / 2 + centerAfterModules.width + emptyCenterHalf + afterFlankWidth + afterGapWidth
+        readonly property real visualWidth: visualLeftExtent + visualRightExtent
+        readonly property real visualCenterOffset: (visualRightExtent - visualLeftExtent) / 2
+
+        visible: restingWidth > 0 || beforeAnchor.width > 0 || afterAnchor.width > 0 || dragTrayActive
+        width: restingWidth > 0 ? restingWidth : (beforeFlankWidth + afterFlankWidth + (centerBoxZone.emptyDragPocket ? dragPocketWidth : 0))
+        height: Math.max(beforeAnchor.height, centerBeforeModules.height, centerAnchorModules.height, centerAfterModules.height, afterAnchor.height, dragTrayActive ? 26 : 0)
+        anchors.centerIn: parent
+
+        Item {
+            id: centerBoxZone
+            readonly property bool emptyDragPocket: centerModules.dragTrayActive && centerModules.restingWidth <= 0
+            x: emptyDragPocket ? Math.round((parent.width - width) / 2) : (centerAnchorModules.x - centerBeforeModules.width)
+            width: emptyDragPocket ? centerModules.dragPocketWidth : centerModules.restingWidth
+            height: parent.height
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Item {
+            id: beforeFlank
+            anchors.right: centerBoxZone.left
+            anchors.rightMargin: centerModules.dragPocketGap * centerModules.flankProgress
+            anchors.verticalCenter: parent.verticalCenter
+            width: centerModules.beforeFlankWidth
+            height: parent.height
+            Item { id: beforeAnchor; width: 0; height: 24; anchors.right: parent.right }
+        }
+
+        Item {
+            id: centerBeforeModules
+            width: 0; height: 24
+            anchors.right: centerAnchorModules.left
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Item {
+            id: centerAnchorModules
+            width: 100; height: 24
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Item {
+            id: centerAfterModules
+            width: 40; height: 24
+            anchors.left: centerAnchorModules.right
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Item {
+            id: afterFlank
+            anchors.left: centerBoxZone.right
+            anchors.leftMargin: centerModules.dragPocketGap * centerModules.flankProgress
+            anchors.verticalCenter: parent.verticalCenter
+            width: centerModules.afterFlankWidth
+            height: parent.height
+            Item { id: afterAnchor; width: 80; height: 24; anchors.left: parent.left }
+        }
+    }
+
+    TestCase {
+        name: "TightCenterIsland"
+        when: windowShown
+        function test_anchor_stays_centered_and_pill_hugs_tightly() {
+            // Resting: anchor [450, 550] centered at 500, centerAfter [550, 590], tight pill [440, 600]
+            var anchorX0 = centerAnchorModules.mapToItem(bar, 0, 0).x
+            var afterCenterX0 = centerAfterModules.mapToItem(bar, 0, 0).x
+            compare(anchorX0, 450)
+            compare(anchorX0 + centerAnchorModules.width / 2, 500)
+            compare(afterCenterX0, 550)
+            compare(centerIsland.x, 440)
+            compare(centerIsland.x + centerIsland.width, 600)
+
+            // Hover with unequal flanks (before=20, after=80): zero dead padding, anchor unmoved
+            beforeAnchor.width = 20
+            centerModules.flankProgress = 1
+            compare(centerAnchorModules.mapToItem(bar, 0, 0).x, anchorX0)
+            compare(centerAfterModules.mapToItem(bar, 0, 0).x, afterCenterX0)
+            compare(centerIsland.x, 420)
+            compare(centerIsland.x + centerIsland.width, 680)
+
+            // Drag with empty beforeAnchor still opens a 28px drop pocket + 4px gap on the left
+            beforeAnchor.width = 0
+            centerModules.dragTrayActive = true
+            compare(beforeFlank.width, 28)
+            compare(centerAnchorModules.mapToItem(bar, 0, 0).x, anchorX0)
+            compare(beforeFlank.mapToItem(bar, 0, 0).x, 450 - 4 - 28)
+            compare(centerIsland.x, 450 - 4 - 28 - 10)
+            compare(centerIsland.x + centerIsland.width, 590 + 4 + 80 + 10)
+
+            // Completely empty center island still opens all 3 hit-testable pockets during drag
+            centerModules.dragTrayActive = false
+            centerAnchorModules.width = 0; centerAnchorModules.height = 0
+            centerAfterModules.width = 0; centerAfterModules.height = 0
+            afterAnchor.width = 0; afterAnchor.height = 0
+            beforeAnchor.height = 0
+            compare(centerModules.visible, false)
+            centerModules.dragTrayActive = true
+            compare(centerModules.visible, true)
+            verify(centerModules.width > 0)
+            verify(centerModules.height > 0)
+            verify(beforeFlank.width > 0 && beforeFlank.height > 0)
+            verify(centerBoxZone.width > 0 && centerBoxZone.height > 0)
+            verify(afterFlank.width > 0 && afterFlank.height > 0)
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "tst_tight_center_island.qml"
+            fixture.write_text(qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

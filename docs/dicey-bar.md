@@ -23,10 +23,13 @@ the live plugin safely.
 
 ## Kept in step with the stock bar
 
-- The center island maps Omarchy's `centerBegin`, `center` and `centerEnd`
-  sections onto its hover-revealed flanks and anchor; widgets in the `tray`
-  section are drawn in the tray's drawer. Each widget keeps its own section, so
-  drags and settings write back where it lives.
+- The center island keeps all `center` widgets visible at rest (using
+  `centerAnchor`, when set, as the centering reference within `center`) and
+  reveals `centerBegin` and `centerEnd` as hover flanks on either side. Dragging
+  a widget opens both flank tray pockets automatically so widgets can be dropped
+  into or out of `centerBegin` and `centerEnd` without editing `shell.json`.
+  Widgets in the `tray` section are drawn in the tray's drawer. Each widget
+  keeps its own section, so drags and settings write back where it lives.
 - Under a fullscreen window the bar takes no input, so a bar Hyprland lifts
   back above fullscreen cannot steal clicks from it.
 - `omarchy-toggle-bar` can nudge the bar to re-read its hidden flag through
