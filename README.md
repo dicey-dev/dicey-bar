@@ -95,16 +95,25 @@ omarchy bar set omarchy.clock format HH:mm
 ```
 
 `left` and `right` become the outer islands. The center island holds
-`centerBegin`, `center` and `centerEnd`, the sections current Omarchy writes.
-The `center` section stays at the physical center of the screen and is all
-the island shows at rest; hovering it reveals `centerBegin` before it and
-`centerEnd` after it. Widgets in the `tray` section are drawn inside the tray's
-drawer, as on the stock bar:
+`centerBegin`, `center` and `centerEnd`, the sections current Omarchy writes:
+
+- Everything in `center` stays visible at rest. Set `centerAnchor` to the ID of
+  a widget in `center` to pin that widget to the physical center of the screen
+  while the other `center` widgets remain visible beside it; leave
+  `centerAnchor` unset (or empty) to center `center` as one group.
+- `centerBegin` and `centerEnd` are the expandable hover trays on the leading
+  and trailing edges of the center island, revealed when you hover it. You can
+  also drag any bar widget directly into or out of the left (`centerBegin`) and
+  right (`centerEnd`) tray pockets — both pockets open automatically while
+  dragging, even when empty.
+- Widgets in the `tray` section are drawn inside the tray's drawer, as on the
+  stock bar:
 
 ```json
 "bar": {
   "id": "dicey.bar",
   "position": "top",
+  "centerAnchor": "omarchy.clock",
   "layout": {
     "left": [{ "id": "omarchy.workspaces" }],
     "centerBegin": [{ "id": "omarchy.indicators" }],
@@ -115,10 +124,6 @@ drawer, as on the stock bar:
   }
 }
 ```
-
-Older layouts that keep everything in `center` still work: `centerAnchor`
-names the one center widget shown at rest, and the widgets before and after it
-are revealed on hover.
 
 See [Design and behavior](docs/dicey-bar.md) for what Dicey Bar changes
 compared with the stock bar.

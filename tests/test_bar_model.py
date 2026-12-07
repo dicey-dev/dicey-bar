@@ -21,40 +21,139 @@ TestCase {
             center: [{ id: "omarchy.clock" }],
             centerEnd: [{ id: "omarchy.weather" }, { id: "omarchy.elsewhen" }]
         }, "")
+        compare(island.centerBefore, [])
         compare(island.anchor.map(BarModel.entryId), ["omarchy.clock"])
+        compare(island.centerAfter, [])
         compare(island.before.entries.map(BarModel.entryId), ["omarchy.indicators"])
         compare(island.before.regions, ["centerBegin"])
         compare(island.after.entries.map(BarModel.entryId), ["omarchy.weather", "omarchy.elsewhen"])
         compare(island.after.regions, ["centerEnd", "centerEnd"])
     }
 
-    function test_legacy_center_anchor_keeps_its_flanks() {
+    function test_center_anchor_splits_resting_center_without_moving_items_to_hover_flanks() {
         var island = BarModel.centerIsland({
             center: [{ id: "omarchy.indicators" }, { id: "omarchy.clock" }, { id: "omarchy.weather" }]
         }, "omarchy.clock")
+        compare(island.centerBefore.map(BarModel.entryId), ["omarchy.indicators"])
         compare(island.anchor.map(BarModel.entryId), ["omarchy.clock"])
-        compare(island.before.entries.map(BarModel.entryId), ["omarchy.indicators"])
-        compare(island.before.regions, ["center"])
-        compare(island.after.entries.map(BarModel.entryId), ["omarchy.weather"])
-        compare(island.after.regions, ["center"])
+        compare(island.centerAfter.map(BarModel.entryId), ["omarchy.weather"])
+        compare(island.before.entries, [])
+        compare(island.after.entries, [])
     }
 
-    function test_legacy_anchor_and_current_sections_combine_in_reading_order() {
+    function test_center_anchor_and_hover_flanks_stay_distinct() {
         var island = BarModel.centerIsland({
             centerBegin: ["a"], center: ["b", "clock", "c"], centerEnd: ["d"]
         }, "clock")
-        compare(island.before.entries, ["a", "b"])
-        compare(island.before.regions, ["centerBegin", "center"])
+        compare(island.before.entries, ["a"])
+        compare(island.before.regions, ["centerBegin"])
+        compare(island.centerBefore, ["b"])
         compare(island.anchor, ["clock"])
-        compare(island.after.entries, ["c", "d"])
-        compare(island.after.regions, ["center", "centerEnd"])
+        compare(island.centerAfter, ["c"])
+        compare(island.after.entries, ["d"])
+        compare(island.after.regions, ["centerEnd"])
     }
 
     function test_missing_anchor_shows_the_whole_center_section() {
         var island = BarModel.centerIsland({ center: ["a", "b"] }, "omarchy.clock")
+        compare(island.centerBefore, [])
         compare(island.anchor, ["a", "b"])
+        compare(island.centerAfter, [])
         compare(island.before.entries, [])
         compare(island.after.entries, [])
+    }
+
+    function test_resolve_drop_target_supports_empty_hover_trays_and_center() {
+        var leftSlot = { region: "left", moduleName: "omarchy.workspaces" }
+        var clockSlot = { region: "center", moduleName: "omarchy.clock" }
+        var rightSlot = { region: "right", moduleName: "omarchy.audio" }
+        var candidates = [
+            { slot: leftSlot, region: "left", x: 10, y: 0, width: 60, height: 26 },
+            { slot: clockSlot, region: "center", x: 450, y: 0, width: 100, height: 26 },
+            { slot: rightSlot, region: "right", x: 900, y: 0, width: 60, height: 26 }
+        ]
+        var zones = {
+            begin: { x: 418, y: 0, width: 28, height: 26 },
+            center: { x: 450, y: 0, width: 100, height: 26 },
+            end: { x: 554, y: 0, width: 28, height: 26 }
+        }
+
+        // Inside empty left tray pocket -> centerBegin
+        var beginHit = BarModel.resolveDropTarget(candidates, zones, { x: 430, y: 12 }, false)
+        compare(beginHit.slot, null)
+        compare(beginHit.region, "centerBegin")
+        compare(beginHit.zone, "begin")
+        compare(beginHit.after, true)
+
+        // Inside empty right tray pocket -> centerEnd
+        var endHit = BarModel.resolveDropTarget(candidates, zones, { x: 568, y: 12 }, false)
+        compare(endHit.slot, null)
+        compare(endHit.region, "centerEnd")
+        compare(endHit.zone, "end")
+        compare(endHit.after, false)
+
+        // Inside center box -> left/right edge of clock in center
+        var beforeClock = BarModel.resolveDropTarget(candidates, zones, { x: 465, y: 12 }, false)
+        compare(beforeClock.slot, clockSlot)
+        compare(beforeClock.region, "center")
+        compare(beforeClock.after, false)
+
+        var afterClock = BarModel.resolveDropTarget(candidates, zones, { x: 535, y: 12 }, false)
+        compare(afterClock.slot, clockSlot)
+        compare(afterClock.region, "center")
+        compare(afterClock.after, true)
+
+        // Approaching center island from right gap snaps into empty centerEnd first
+        var approachEnd = BarModel.resolveDropTarget(candidates, zones, { x: 640, y: 12 }, false)
+        compare(approachEnd.slot, null)
+        compare(approachEnd.region, "centerEnd")
+
+        // Closer to right island snaps to rightSlot
+        var nearRight = BarModel.resolveDropTarget(candidates, zones, { x: 860, y: 12 }, false)
+        compare(nearRight.slot, rightSlot)
+        compare(nearRight.region, "right")
+        compare(nearRight.after, false)
+    }
+
+    function test_resolve_drop_target_inside_populated_hover_tray_picks_slot_edge() {
+        var indSlot = { region: "centerBegin", moduleName: "omarchy.indicators" }
+        var clockSlot = { region: "center", moduleName: "omarchy.clock" }
+        var candidates = [
+            { slot: indSlot, region: "centerBegin", x: 418, y: 0, width: 28, height: 26 },
+            { slot: clockSlot, region: "center", x: 450, y: 0, width: 100, height: 26 }
+        ]
+        var zones = {
+            begin: { x: 418, y: 0, width: 28, height: 26 },
+            center: { x: 450, y: 0, width: 100, height: 26 },
+            end: { x: 554, y: 0, width: 28, height: 26 }
+        }
+
+        var beforeInd = BarModel.resolveDropTarget(candidates, zones, { x: 422, y: 12 }, false)
+        compare(beforeInd.slot, indSlot)
+        compare(beforeInd.region, "centerBegin")
+        compare(beforeInd.after, false)
+
+        var afterInd = BarModel.resolveDropTarget(candidates, zones, { x: 444, y: 12 }, false)
+        compare(afterInd.slot, indSlot)
+        compare(afterInd.region, "centerBegin")
+        compare(afterInd.after, true)
+    }
+
+    function test_resolve_drop_target_vertical_empty_center_pocket() {
+        var topSlot = { region: "left", moduleName: "omarchy.workspaces" }
+        var candidates = [
+            { slot: topSlot, region: "left", x: 0, y: 10, width: 28, height: 40 }
+        ]
+        var zones = {
+            begin: { x: 0, y: 260, width: 28, height: 28 },
+            center: { x: 0, y: 292, width: 28, height: 28 },
+            end: { x: 0, y: 324, width: 28, height: 28 }
+        }
+
+        var centerHit = BarModel.resolveDropTarget(candidates, zones, { x: 14, y: 305 }, true)
+        compare(centerHit.slot, null)
+        compare(centerHit.region, "center")
+        compare(centerHit.zone, "center")
     }
 
     function test_structural_change_in_a_new_section_is_not_a_settings_delta() {

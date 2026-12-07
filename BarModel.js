@@ -103,37 +103,33 @@ function navigationRegions(region) {
   return centerSections.indexOf(name) !== -1 ? centerSections.slice() : [name]
 }
 
-// The center island: the anchor group always shown, and the flanks the
-// island reveals around it on hover. A legacy `centerAnchor` picks one entry
-// of the center section as the anchor and leaves its neighbours in the
-// flanks. Without one, the whole center section is the anchor and
-// centerBegin/centerEnd are the flanks. Each flank keeps every entry's own
-// section, so drags and settings write back where the entry lives.
+// The center island: `center` stays visible at rest, while `centerBegin` and
+// `centerEnd` are the hover-revealed flanks outside it. When `centerAnchor`
+// names an entry in `center`, `center` splits around that entry so the anchor
+// stays pinned to the physical middle of the bar while `centerBefore` and
+// `centerAfter` remain visible beside it. Without a matching anchor, the whole
+// `center` section is centered as one group.
 function centerIsland(layout, anchorId) {
   function section(name) {
     var entries = isPlainObject(layout) ? layout[name] : null
     return Array.isArray(entries) ? entries : []
   }
-  function rows(entries, region, into) {
+  function rows(entries, region) {
+    var out = { entries: [], regions: [] }
     for (var i = 0; i < entries.length; i++) {
-      into.entries.push(entries[i])
-      into.regions.push(region)
+      out.entries.push(entries[i])
+      out.regions.push(region)
     }
-    return into
+    return out
   }
   var center = section("center")
   var index = anchorId ? entryIndex(center, anchorId) : -1
-  var before = rows(section("centerBegin"), "centerBegin", { entries: [], regions: [] })
-  var after = { entries: [], regions: [] }
-  if (index !== -1) {
-    rows(center.slice(0, index), "center", before)
-    rows(center.slice(index + 1), "center", after)
-  }
-  rows(section("centerEnd"), "centerEnd", after)
   return {
-    before: before,
+    before: rows(section("centerBegin"), "centerBegin"),
+    centerBefore: index !== -1 ? center.slice(0, index) : [],
     anchor: index === -1 ? center.slice() : [center[index]],
-    after: after
+    centerAfter: index !== -1 ? center.slice(index + 1) : [],
+    after: rows(section("centerEnd"), "centerEnd")
   }
 }
 
@@ -252,9 +248,8 @@ function pickPanelSlot(candidates, focusedScreen) {
 // Requiring the pointer to sit inside another widget makes the empty space
 // around a centered group a dead zone, even though it visually reads as the
 // most natural place to drop.
-function nearestDropTarget(candidates, point, vertical) {
+function nearestDropEdge(candidates, axis, vertical) {
   var rows = Array.isArray(candidates) ? candidates : []
-  var axis = vertical ? Number(point && point.y) : Number(point && point.x)
   if (!isFinite(axis)) return null
 
   var best = null
@@ -272,11 +267,92 @@ function nearestDropTarget(candidates, point, vertical) {
     var after = afterDistance < beforeDistance
     var distance = after ? afterDistance : beforeDistance
     if (distance < bestDistance) {
-      best = { slot: row.slot, after: after }
+      best = {
+        target: {
+          slot: row.slot,
+          region: row.region || (row.slot && row.slot.region) || "",
+          after: after,
+          zone: "",
+          rect: null
+        },
+        distance: distance
+      }
       bestDistance = distance
     }
   }
   return best
+}
+
+function nearestDropTarget(candidates, point, vertical) {
+  var axis = vertical ? Number(point && point.y) : Number(point && point.x)
+  var best = nearestDropEdge(candidates, axis, vertical)
+  return best ? { slot: best.target.slot, after: best.target.after } : null
+}
+
+// Resolve a drop target across both visible widget slots and the center
+// island's explicit drop zones (`begin` -> centerBegin, `center` -> center,
+// `end` -> centerEnd). When the pointer sits inside one of those three zones,
+// it targets that section — either beside one of its existing widgets or into
+// the empty zone pocket itself — so users can drag widgets into or out of
+// empty hover trays without editing shell.json.
+function resolveDropTarget(candidates, zones, point, vertical) {
+  var rows = Array.isArray(candidates) ? candidates : []
+  var axis = vertical ? Number(point && point.y) : Number(point && point.x)
+  if (!isFinite(axis)) return null
+
+  function bounds(rect) {
+    if (!rect) return null
+    var start = Number(vertical ? rect.y : rect.x)
+    var size = Number(vertical ? rect.height : rect.width)
+    if (!isFinite(start) || !isFinite(size) || size <= 0) return null
+    return { start: start, end: start + size, rect: rect }
+  }
+
+  function inRegion(region) {
+    return rows.filter(function(row) {
+      return row && (row.region || (row.slot && row.slot.region) || "") === region
+    })
+  }
+
+  function pickZone(zoneName, region, rect, emptyAfter) {
+    var inside = nearestDropEdge(inRegion(region), axis, vertical)
+    if (inside) {
+      inside.target.zone = zoneName
+      return inside.target
+    }
+    return { slot: null, region: region, after: emptyAfter, zone: zoneName, rect: rect }
+  }
+
+  var begin = zones ? bounds(zones.begin) : null
+  var center = zones ? bounds(zones.center) : null
+  var end = zones ? bounds(zones.end) : null
+
+  if (begin && axis >= begin.start && axis <= begin.end)
+    return pickZone("begin", "centerBegin", begin.rect, true)
+  if (center && axis >= center.start && axis <= center.end)
+    return pickZone("center", "center", center.rect, true)
+  if (end && axis >= end.start && axis <= end.end)
+    return pickZone("end", "centerEnd", end.rect, false)
+
+  var best = nearestDropEdge(rows, axis, vertical)
+
+  function considerZoneEdge(zoneName, region, zoneBounds, edgePos, emptyAfter) {
+    if (!zoneBounds) return
+    if (inRegion(region).length > 0) return
+    var dist = Math.abs(axis - edgePos)
+    if (!best || dist < best.distance) {
+      best = {
+        target: { slot: null, region: region, after: emptyAfter, zone: zoneName, rect: zoneBounds.rect },
+        distance: dist
+      }
+    }
+  }
+
+  if (begin) considerZoneEdge("begin", "centerBegin", begin, axis < begin.start ? begin.start : begin.end, true)
+  if (center) considerZoneEdge("center", "center", center, axis < center.start ? center.start : center.end, true)
+  if (end) considerZoneEdge("end", "centerEnd", end, axis < end.start ? end.start : end.end, false)
+
+  return best ? best.target : null
 }
 
 // Whether a real fullscreen window (Hyprland fullscreen mode bit 2) is on the
@@ -298,6 +374,7 @@ if (typeof module !== "undefined") {
     pickDrawnSlot: pickDrawnSlot,
     pickPanelSlot: pickPanelSlot,
     nearestDropTarget: nearestDropTarget,
+    resolveDropTarget: resolveDropTarget,
     normalizePosition: normalizePosition,
     entrySettings: entrySettings,
     entryId: entryId,
