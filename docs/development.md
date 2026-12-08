@@ -74,6 +74,12 @@ use an explicit `omarchy restart shell` before final runtime verification. A
 successful file deployment alone does not prove that the current engine has
 discarded every cached dependency. Do not restart automatically on each save.
 
+Before activating, start also takes a strictly read-only snapshot of the `bar` entry
+in `~/.config/omarchy/shell.json` (the file is never written; a missing, unreadable
+or invalid one never blocks `start` or `restore`). If `bar` is unchanged on restore
+the backup is deleted; otherwise restore prints a notice and keeps the pre-session
+copy as `dicey.bar.bar-backup-<timestamp>-<id>.json` beside the journal.
+
 The journal is retained if restoration fails, so it can be retried after the
 shell is healthy. Its path is `$XDG_STATE_HOME/omarchy/development/dicey.bar.json`
 (default `~/.local/state/omarchy/development/dicey.bar.json`). That directory

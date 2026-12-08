@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
 import stat
@@ -242,10 +243,88 @@ def _wake_dev_displays():
         time.sleep(0.25)
 
 
-def restore(journal, plugins, plugin_id, staging_parent=None):
+def read_shell_bar(omarchy_config):
+    """Classify the "bar" subtree of shell.json without ever writing to it.
+    Uses O_NONBLOCK + S_ISREG so a FIFO or non-regular file never hangs the read."""
+    try:
+        fd = os.open(omarchy_config / "shell.json", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {"status": "absent"}
+    except OSError:
+        return {"status": "unreadable"}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {"status": "unreadable"}
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = json.loads(handle.read())
+    except (OSError, ValueError, RecursionError):
+        return {"status": "unreadable"}
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if not isinstance(data, dict):
+        return {"status": "unreadable"}
+    if "bar" not in data:
+        return {"status": "absent"}
+    canonical = json.dumps(data["bar"], sort_keys=True, separators=(",", ":"))
+    return {"status": "present", "bar": data["bar"], "sha256": hashlib.sha256(canonical.encode()).hexdigest()}
+
+
+def backup_shell_bar(omarchy_config, state_fd, plugin_id):
+    """Snapshot the pre-session `bar` into the private state directory and
+    return the journal entry. Never fails the session: shell.json is read-only."""
+    current = read_shell_bar(omarchy_config)
+    if current["status"] != "present":
+        return {"status": current["status"]}
+    name = f"{plugin_id}.bar-backup-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.json"
+    tmp = f".{name}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=state_fd)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps(current["bar"], indent=2) + "\n")
+        os.replace(tmp, name, src_dir_fd=state_fd, dst_dir_fd=state_fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=state_fd)
+        except OSError:
+            pass
+        raise
+    return {"status": "present", "sha256": current["sha256"], "backup": name}
+
+
+def check_shell_bar(initial, omarchy_config, state_fd, state_dir):
+    """Compare shell.json's `bar` with the pre-session snapshot: drop the backup
+    when unchanged, otherwise keep it and return a one-line notice."""
+    status = initial.get("status")
+    current = read_shell_bar(omarchy_config)
+    cur_status = current["status"]
+    if status == "present":
+        backup = initial["backup"]
+        if cur_status == "present" and current.get("sha256") == initial["sha256"]:
+            try:
+                os.unlink(backup, dir_fd=state_fd)
+            except OSError:
+                pass
+            return None
+        path = state_dir / backup
+        if cur_status == "present":
+            return f"The bar config in shell.json changed during the dev session; pre-session backup kept at {path}"
+        if cur_status == "absent":
+            return f"The bar config in shell.json was removed during the dev session; pre-session backup kept at {path}"
+        return f"shell.json became unreadable during the dev session; pre-session bar backup kept at {path}"
+    if status == "absent" and cur_status != "absent":
+        if cur_status == "present":
+            return "A bar config was added to shell.json during the dev session (none was present before)."
+        return "shell.json became unreadable during the dev session (no bar config was present before)."
+    return None
+
+
+def restore(journal, plugins, plugin_id, staging_parent=None, omarchy_config=None, state_fd=None, state_dir=None):
     if not journal.exists():
         raise ValueError("No development session to restore.")
-    previous = json.loads(journal.read_text())["previous"]
+    session = json.loads(journal.read_text())
+    previous = session["previous"]
     dev_id = plugin_id + ".dev"
     target = plugins / dev_id
     if target.exists() or target.is_symlink():
@@ -259,8 +338,15 @@ def restore(journal, plugins, plugin_id, staging_parent=None):
     if target.exists():
         _remove_quietly(target, plugins, staging_parent)
     rescan_until(dev_id, False)
+    # Only after the dev bar is gone, so a failed restore keeps its backup for a retry.
+    notice = None
+    if (KIND == "bar" and "bar_snapshot" in session and omarchy_config is not None
+            and state_fd is not None and state_dir is not None):
+        notice = check_shell_bar(session["bar_snapshot"], omarchy_config, state_fd, state_dir)
     journal.unlink()
-    print(f"Restored {previous}; production files were not modified.", flush=True)
+    print(f"Restored {previous}; production plugin files were not modified.", flush=True)
+    if notice:
+        print(notice, flush=True)
 
 
 def seed_dev_state(state_base):
@@ -354,7 +440,9 @@ def main():
     # Recovery must work even while the source manifest is broken or missing.
     plugin_id = PLUGIN_ID
     kind = KIND
-    plugins = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "omarchy/plugins"
+    # Same fallback as the state directory: an empty XDG_CONFIG_HOME means unset.
+    omarchy_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "omarchy"
+    plugins = omarchy_config / "plugins"
     # Same fallback as the helper: an empty XDG_STATE_HOME means unset.
     state_base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     state = state_base / "omarchy/development"
@@ -369,7 +457,8 @@ def main():
         except BlockingIOError:
             parser.exit(1, "Development is already running. Stop it with Ctrl+C in its terminal.\n")
         if args.action == "restore":
-            restore(journal, plugins, plugin_id, staging_parent=state)
+            restore(journal, plugins, plugin_id, staging_parent=state,
+                    omarchy_config=omarchy_config, state_fd=state_fd, state_dir=state)
             return
         if journal.exists():
             parser.exit(1, "An interrupted session exists. Run scripts/dev.py restore first.\n")
@@ -381,7 +470,11 @@ def main():
             parser.exit(1, f"Expected one enabled {kind}; found {previous}. No activation changed.\n")
         files = snapshot(ROOT)
         seed_dev_state(state_base)
-        journal.write_text(json.dumps({"previous": previous[0]}) + "\n")
+        record = {"previous": previous[0]}
+        if kind == "bar":
+            # Read-only: shell.json is never written, only compared on restore.
+            record["bar_snapshot"] = backup_shell_bar(omarchy_config, state_fd, plugin_id)
+        journal.write_text(json.dumps(record) + "\n")
         signal.signal(signal.SIGTERM, interrupted)
         signal.signal(signal.SIGINT, interrupted)
         try:
@@ -411,7 +504,8 @@ def main():
         finally:
             # Keep the journal on failure so restore can be retried, including
             # after a shell crash or an uncatchable termination.
-            restore(journal, plugins, plugin_id, staging_parent=state)
+            restore(journal, plugins, plugin_id, staging_parent=state,
+                    omarchy_config=omarchy_config, state_fd=state_fd, state_dir=state)
 
 
 if __name__ == "__main__":
