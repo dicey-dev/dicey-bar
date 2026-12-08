@@ -720,6 +720,56 @@ TestCase {
         compare(shifted.x, Math.round(1 / smallK))
     }
 
+    function test_project_canvas_rect_keeps_vertical_and_scaled_tiles_non_overlapping() {
+        function viewFor(rects, width, height) {
+            var pad = 14, usableH = Math.max(60, height - 22)
+            var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+            for (var i = 0; i < rects.length; i++) {
+                minX = Math.min(minX, rects[i].x)
+                minY = Math.min(minY, rects[i].y)
+                maxX = Math.max(maxX, rects[i].x + rects[i].w)
+                maxY = Math.max(maxY, rects[i].y + rects[i].h)
+            }
+            var spanX = Math.max(1, maxX - minX)
+            var spanY = Math.max(1, maxY - minY)
+            var k = Math.min((width - pad * 2) / (spanX * 1.24), (usableH - pad * 2) / (spanY * 1.20))
+            return { k: k, ox: (width - spanX * k) / 2, oy: (usableH - spanY * k) / 2, minX: minX, minY: minY }
+        }
+        function verifyNoPixelOverlap(rects, view) {
+            var boxes = rects.map(function(r) { return Model.projectCanvasRect(r, view) })
+            for (var i = 0; i < boxes.length; i++) {
+                verify(boxes[i].w > 0 && boxes[i].h > 0)
+                for (var j = i + 1; j < boxes.length; j++) {
+                    verify(!Model.overlaps(boxes[i], boxes[j]))
+                }
+            }
+            return boxes
+        }
+
+        // Portrait DP-2 (1080x1920) beside stacked HDMI-A-1 (2560x1440) + eDP-1 (1920x1080)
+        var verticalSetup = [
+            { x: 0, y: 300, w: 1080, h: 1920 },
+            { x: 1080, y: 0, w: 2560, h: 1440 },
+            { x: 1080, y: 1440, w: 1920, h: 1080 }
+        ]
+        var boxes = verifyNoPixelOverlap(verticalSetup, viewFor(verticalSetup, 620, 184))
+        compare(boxes[0].x + boxes[0].w, boxes[1].x)
+        compare(boxes[0].x + boxes[0].w, boxes[2].x)
+        compare(boxes[1].y + boxes[1].h, boxes[2].y)
+
+        // 200%-scaled laptop (960x540) above 4K monitor (3840x2160) — catches height clamping too
+        var scaledStack = [
+            { x: 1440, y: 0, w: 960, h: 540 },
+            { x: 0, y: 540, w: 3840, h: 2160 }
+        ]
+        var stackBoxes = verifyNoPixelOverlap(scaledStack, viewFor(scaledStack, 620, 184))
+        compare(stackBoxes[0].y + stackBoxes[0].h, stackBoxes[1].y)
+
+        // Non-positive or non-finite canvas scale (e.g. before initial layout) returns zero rect
+        compare(Model.projectCanvasRect(verticalSetup[0], { k: 0, ox: 0, oy: 0, minX: 0, minY: 0 }), { x: 0, y: 0, w: 0, h: 0 })
+        compare(Model.projectCanvasRect(verticalSetup[0], { k: -0.05, ox: 0, oy: 0, minX: 0, minY: 0 }), { x: 0, y: 0, w: 0, h: 0 })
+    }
+
     function test_sync_draft_brightness_reconciles_slider_scroll_and_low_steps() {
         var draft = Model.derive([laptop(), benq()], {}, {})
         byName(draft, "eDP-1").brightness = 40

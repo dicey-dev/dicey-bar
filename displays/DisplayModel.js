@@ -358,6 +358,33 @@ function rebaseDragAnchor(anchor, pointer, wanted, newViewK) {
   }
 }
 
+// Projects a logical monitor rect { x, y, w, h } into integer pixel geometry
+// inside the layout canvas stage using view { k, ox, oy, minX, minY }.
+// Mapping both opposite edges through the same transform guarantees that
+// logically adjacent monitors share an exact pixel seam with zero overlap and
+// zero 1 px rounding gaps, including for rotated (vertical) or scaled displays.
+function projectCanvasRect(rect, view) {
+  if (!rect || !view) return { x: 0, y: 0, w: 0, h: 0 }
+  var k = Number(view.k)
+  if (!(k > 0) || !isFinite(k)) return { x: 0, y: 0, w: 0, h: 0 }
+  var ox = Number(view.ox) || 0
+  var oy = Number(view.oy) || 0
+  var minX = Number(view.minX) || 0
+  var minY = Number(view.minY) || 0
+  var rw = Number(rect.w) || 0
+  var rh = Number(rect.h) || 0
+  var x1 = Math.round(ox + ((Number(rect.x) || 0) - minX) * k)
+  var y1 = Math.round(oy + ((Number(rect.y) || 0) - minY) * k)
+  var x2 = Math.round(ox + ((Number(rect.x) || 0) + rw - minX) * k)
+  var y2 = Math.round(oy + ((Number(rect.y) || 0) + rh - minY) * k)
+  return {
+    x: x1,
+    y: y1,
+    w: rw > 0 ? Math.max(1, x2 - x1) : 0,
+    h: rh > 0 ? Math.max(1, y2 - y1) : 0
+  }
+}
+
 function attachWithGuides(rect, placed, alignWithin) {
   if (!placed.length) return { rect: { x: rect.x, y: rect.y, w: rect.w, h: rect.h }, snap: null }
   var snap = Number(alignWithin) > 0 ? Number(alignWithin) : 0
