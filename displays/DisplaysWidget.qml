@@ -2576,15 +2576,19 @@ Panel {
             required property int index
             readonly property bool shown: modelData.enabled && !modelData.autoOff && !modelData.mirrorOf
             readonly property var rect: canvas.dragIndex === index && canvas.dragRect ? canvas.dragRect : Model.rectOf(modelData)
+            readonly property var box: Model.projectCanvasRect(rect, canvas.view)
             readonly property bool chosen: root.selected === index
             readonly property bool draggingThis: canvas.dragIndex === index
             readonly property var mirroredBy: root.mirrorsOf(modelData.name)
+            readonly property bool compactWidth: width < Style.space(76)
+            readonly property bool tightHeight: height < Style.space(34)
+            readonly property real innerPad: compactWidth ? Style.space(4) : Style.space(6)
 
             visible: shown
-            x: Math.round(canvas.view.ox + (rect.x - canvas.view.minX) * canvas.view.k)
-            y: Math.round(canvas.view.oy + (rect.y - canvas.view.minY) * canvas.view.k)
-            width: Math.max(Style.space(62), Math.round(rect.w * canvas.view.k))
-            height: Math.max(Style.space(40), Math.round(rect.h * canvas.view.k))
+            x: box.x
+            y: box.y
+            width: box.w
+            height: box.h
             z: draggingThis ? 3 : (chosen ? 2 : 1)
             radius: Math.min(Style.cornerRadius, Style.space(6))
             color: chosen
@@ -2602,17 +2606,22 @@ Panel {
               id: tileTop
               anchors.left: parent.left
               anchors.right: parent.right
-              anchors.top: parent.top
-              anchors.margins: Style.space(6)
+              anchors.top: tile.tightHeight ? undefined : parent.top
+              anchors.verticalCenter: tile.tightHeight ? parent.verticalCenter : undefined
+              anchors.leftMargin: tile.innerPad
+              anchors.rightMargin: tile.innerPad
+              anchors.topMargin: tile.tightHeight ? 0 : Style.space(6)
               height: tileName.implicitHeight
 
               Text {
                 id: tileName
                 anchors.left: parent.left
-                anchors.right: tileScale.left
-                anchors.rightMargin: Style.space(4)
+                anchors.right: tileScale.visible ? tileScale.left : parent.right
+                anchors.rightMargin: tileScale.visible ? Style.space(4) : 0
                 textFormat: Text.PlainText
-                text: (tile.index + 1) + " · " + tile.modelData.name
+                text: tile.compactWidth
+                  ? ((tile.index + 1) + " " + tile.modelData.name)
+                  : ((tile.index + 1) + " · " + tile.modelData.name)
                 color: tile.chosen ? root.accent : root.fg
                 font.family: root.fontName
                 font.pixelSize: Style.font.caption
@@ -2622,6 +2631,7 @@ Panel {
 
               Text {
                 id: tileScale
+                visible: !tile.compactWidth
                 anchors.right: parent.right
                 textFormat: Text.PlainText
                 text: Commons.I18n.formatNumber(tile.modelData.scale) + "×"
@@ -2633,12 +2643,12 @@ Panel {
             }
 
             Text {
-              visible: tile.height >= Style.space(52)
+              visible: tile.height >= Style.space(52) && tile.width >= Style.space(40)
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(6)
-              anchors.rightMargin: Style.space(6)
+              anchors.leftMargin: tile.innerPad
+              anchors.rightMargin: tile.innerPad
               textFormat: Text.PlainText
               text: tile.mirroredBy.length
                 ? ("⇄ Mirrored by " + tile.mirroredBy.join(", "))
@@ -2651,15 +2661,18 @@ Panel {
             }
 
             Item {
-              visible: tile.height >= Style.space(64) && !!tile.modelData.mode
+              visible: tile.height >= Style.space(64) && tile.width >= Style.space(40) && !!tile.modelData.mode
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.bottom: parent.bottom
-              anchors.margins: Style.space(6)
-              height: tileRes.implicitHeight
+              anchors.leftMargin: tile.innerPad
+              anchors.rightMargin: tile.innerPad
+              anchors.bottomMargin: Style.space(6)
+              height: tileHz.implicitHeight
 
               Text {
                 id: tileRes
+                visible: tile.width >= Style.space(86)
                 anchors.left: parent.left
                 anchors.right: tileHz.left
                 anchors.rightMargin: Style.space(4)
@@ -2674,11 +2687,14 @@ Panel {
               Text {
                 id: tileHz
                 anchors.right: parent.right
+                anchors.left: tileRes.visible ? undefined : parent.left
+                horizontalAlignment: tileRes.visible ? Text.AlignRight : Text.AlignLeft
                 textFormat: Text.PlainText
                 text: tile.modelData.mode ? (Math.round(tile.modelData.mode.hz) + "Hz") : ""
                 color: root.muted
                 font.family: root.fontName
                 font.pixelSize: Math.max(9, Style.font.caption - 1)
+                elide: Text.ElideRight
               }
             }
 
