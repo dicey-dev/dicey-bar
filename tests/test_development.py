@@ -1,5 +1,7 @@
 """Development deployment tests use temporary folders and mocked shell IPC."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -263,3 +265,201 @@ class DevelopmentTest(unittest.TestCase):
         # Still paused past the deadline: the dev bar is not unloaded.
         with self.assertRaisesRegex(RuntimeError, "still paused"):
             run([{"pausedCount": 1, "parkedCount": 0, "busy": False, "confirming": False}])
+
+
+class BarBackupTest(unittest.TestCase):
+    """The pre-session `bar` safety net only ever reads shell.json."""
+    BAR = {"widgets": ["b", "a"], "height": 32}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        self.omarchy = base / "config/omarchy"
+        self.omarchy.mkdir(parents=True)
+        self.shell_json = self.omarchy / "shell.json"
+        self.state = base / "state/omarchy/development"
+        self.journal = self.state / (PLUGIN_ID + ".json")
+        env = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "config"), "XDG_STATE_HOME": str(base / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.pretty = json.dumps(self.BAR, indent=2) + "\n"
+
+    def backups(self):
+        return sorted(self.state.glob(PLUGIN_ID + ".bar-backup-*.json")) if self.state.exists() else []
+
+    def single_backup(self):
+        found = self.backups()
+        self.assertEqual(len(found), 1, f"expected 1 backup, found {found}")
+        return found[0]
+
+    def write_shell(self, **top):
+        self.shell_json.write_text(json.dumps({"theme": "x", **top}))
+
+    def run_dev(self, action="start", during=None, fail_enable=False):
+        rows = [{"id": PLUGIN_ID, "kinds": [dev.KIND], "enabled": True}]
+        active = [{"id": PLUGIN_ID + ".dev", "kinds": [dev.KIND], "enabled": True}]
+
+        def sleep(_seconds):
+            if during:
+                during()
+            raise KeyboardInterrupt
+
+        def command(*args):
+            if fail_enable and args == ("omarchy", "plugin", "enable", PLUGIN_ID):
+                raise subprocess.CalledProcessError(1, "enable")
+            return ""
+
+        listed = dict(side_effect=[rows, active]) if action == "start" else dict(return_value=active)
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["dev.py", action]), patch.object(dev, "listed", **listed), \
+             patch.object(dev, "command", side_effect=command), patch.object(dev, "rescan_until"), \
+             patch.object(dev.signal, "signal"), patch.object(dev.time, "sleep", side_effect=sleep), \
+             contextlib.redirect_stdout(out):
+            dev.main()
+        return out.getvalue()
+
+    def test_unchanged_bar_deletes_backup_and_stays_quiet(self):
+        self.write_shell(bar=self.BAR)
+        original = self.shell_json.read_bytes()
+
+        def during():
+            backup = self.single_backup()
+            self.assertEqual(backup.read_text(), self.pretty)
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.shell_json.read_bytes(), original)
+            # Unrelated keys, key order and formatting do not count as a change.
+            self.shell_json.write_text(json.dumps({"bar": dict(reversed(list(self.BAR.items()))), "other": 1}, indent=4))
+
+        out = self.run_dev(during=during)
+        self.assertEqual(self.backups(), [])
+        self.assertNotIn("shell.json", out)
+        self.assertIn("Restored", out)
+        self.assertIn("production plugin files were not modified", out)
+
+    def test_modified_bar_keeps_backup_and_never_writes_shell_json(self):
+        self.write_shell(bar=self.BAR)
+        changed = json.dumps({"bar": {"height": 40}})
+
+        out = self.run_dev(during=lambda: self.shell_json.write_text(changed))
+        backup = self.single_backup()
+        self.assertEqual(backup.read_text(), self.pretty)
+        self.assertEqual(self.shell_json.read_text(), changed)
+        self.assertIn("shell.json", out)
+        self.assertIn(str(backup), out)
+        self.assertNotIn("/proc/self/fd", out)
+
+    def test_subsequent_session_preserves_kept_backup_from_earlier_session(self):
+        self.write_shell(bar=self.BAR)
+        changed = json.dumps({"bar": {"height": 40}})
+        self.run_dev(during=lambda: self.shell_json.write_text(changed))
+        first_backup = self.single_backup()
+        self.assertEqual(first_backup.read_text(), self.pretty)
+        # Starting a second session that ends unchanged must not overwrite or delete the earlier backup.
+        out = self.run_dev()
+        self.assertNotIn("shell.json", out)
+        self.assertEqual(self.backups(), [first_backup])
+        self.assertEqual(first_backup.read_text(), self.pretty)
+
+    def test_failed_restore_keeps_journal_and_backup_for_a_retry(self):
+        self.write_shell(bar=self.BAR)
+        changed = json.dumps({"bar": {"height": 40}})
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_dev(during=lambda: self.shell_json.write_text(changed), fail_enable=True)
+        self.assertTrue(self.journal.exists())
+        backup = self.single_backup()
+        self.assertEqual(backup.read_text(), self.pretty)
+        out = self.run_dev("restore")
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(backup.read_text(), self.pretty)
+        self.assertEqual(self.shell_json.read_text(), changed)
+        self.assertIn(str(backup), out)
+        self.assertNotIn("/proc/self/fd", out)
+
+    def test_retry_after_failed_restore_cleans_up_when_bar_is_unchanged(self):
+        self.write_shell(bar=self.BAR)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_dev(fail_enable=True)
+        self.assertEqual(len(self.backups()), 1)
+        out = self.run_dev("restore")
+        self.assertEqual(self.backups(), [])
+        self.assertFalse(self.journal.exists())
+        self.assertNotIn("shell.json", out)
+
+    def test_bar_lost_or_shell_json_broken_still_restores_and_keeps_backup(self):
+        for label, broken in (("invalid", "{not json"), ("no bar", '{"theme":"x"}'),
+                              ("not an object", "[1]"), ("deleted", None)):
+            with self.subTest(label):
+                self.write_shell(bar=self.BAR)
+
+                def during():
+                    if broken is None:
+                        self.shell_json.unlink()
+                    else:
+                        self.shell_json.write_text(broken)
+
+                out = self.run_dev(during=during)
+                self.assertFalse(self.journal.exists())
+                backup = self.single_backup()
+                self.assertEqual(backup.read_text(), self.pretty)
+                self.assertIn("shell.json", out)
+                self.assertIn(str(backup), out)
+                backup.unlink()
+
+    def test_no_bar_at_start_is_quiet_unless_one_appears(self):
+        for label, initial in (("missing file", None), ("no bar key", '{"theme":"x"}')):
+            with self.subTest(label):
+                if initial is None:
+                    self.shell_json.unlink(missing_ok=True)
+                else:
+                    self.shell_json.write_text(initial)
+                out = self.run_dev()
+                self.assertNotIn("shell.json", out)
+                self.assertEqual(self.backups(), [])
+                out = self.run_dev(during=lambda: self.write_shell(bar=self.BAR))
+                self.assertIn("shell.json", out)
+                self.assertEqual(self.backups(), [])
+                self.assertFalse(self.journal.exists())
+
+    def test_missing_config_directory_does_not_block(self):
+        self.omarchy.rmdir()
+        out = self.run_dev()
+        self.assertIn("Restored", out)
+        self.assertNotIn("shell.json", out)
+
+    def test_symlinked_shell_json_is_snapshotted_read_only(self):
+        target = self.omarchy.parent / "dotfiles-shell.json"
+        target.write_text(json.dumps({"bar": self.BAR}))
+        self.shell_json.symlink_to(target)
+        changed = json.dumps({"bar": {"height": 40}})
+        out = self.run_dev(during=lambda: target.write_text(changed))
+        backup = self.single_backup()
+        self.assertEqual(backup.read_text(), self.pretty)
+        self.assertEqual(target.read_text(), changed)
+        self.assertIn(str(backup), out)
+
+    def test_unreadable_shell_json_at_start_never_blocks(self):
+        def fifo():
+            os.mkfifo(self.shell_json)
+
+        for label, make in (("fifo", fifo),
+                            ("invalid", lambda: self.shell_json.write_text("{nope")),
+                            ("array", lambda: self.shell_json.write_text("[]"))):
+            with self.subTest(label):
+                self.shell_json.unlink(missing_ok=True)
+                make()
+                seen = []
+                out = self.run_dev(during=lambda: seen.append(json.loads(self.journal.read_text())["bar_snapshot"]))
+                self.assertEqual(seen, [{"status": "unreadable"}])
+                self.assertIn("Restored", out)
+                self.assertNotIn("shell.json", out)
+                self.assertEqual(self.backups(), [])
+                self.assertFalse(self.journal.exists())
+
+    def test_older_journal_without_snapshot_restores_quietly(self):
+        self.write_shell(bar=self.BAR)
+        self.state.mkdir(parents=True, mode=0o700)
+        self.journal.write_text(json.dumps({"previous": PLUGIN_ID}))
+        out = self.run_dev("restore")
+        self.assertNotIn("shell.json", out)
+        self.assertFalse(self.journal.exists())
