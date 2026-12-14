@@ -2891,6 +2891,13 @@ Item {
       id: openPanelIndicator
 
       readonly property int inset: Style.space(2)
+      // A multi-target widget can point at the particular tile being previewed.
+      property real offset: slot.activeItem && "openPanelIndicatorOffset" in slot.activeItem
+        ? slot.activeItem.openPanelIndicatorOffset : 0
+      Behavior on offset {
+        enabled: openPanelIndicator.opacity > 0
+        NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic }
+      }
       property real revealScale: slot.panelOpen && !slot.dragSource ? 1 : 0.35
 
       visible: opacity > 0
@@ -2905,9 +2912,9 @@ Item {
       // panel that opens on that side.
       x: root.vertical
         ? (root.position === "left" ? parent.width - width - inset : inset)
-        : Math.round((parent.width - width) / 2)
+        : Math.round((parent.width - width) / 2 + offset)
       y: root.vertical
-        ? Math.round((parent.height - height) / 2)
+        ? Math.round((parent.height - height) / 2 + offset)
         : (root.position === "top" ? parent.height - height - inset : inset)
       z: 50
       transform: Scale {

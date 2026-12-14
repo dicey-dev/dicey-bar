@@ -19,6 +19,36 @@ function label(id, slots) {
   return slot === slots ? "0" : String(slot)
 }
 
+// A number can still be shown on its home bar after the workspace moves.
+// Use the destination screen's logical size, including scale and rotation.
+function previewBounds(monitor, screens, fallback) {
+  if (!monitor) return fallback
+  var screen = screens.find(function(s) { return s.name === monitor.name })
+  if (!screen) return null
+  return {x: monitor.x, y: monitor.y, width: screen.width, height: screen.height}
+}
+
+// Hyprland reports global logical coordinates, including negative origins.
+// Keep partially visible windows intact and let the miniature clip the edges.
+function previewFrames(windows, monitor) {
+  var frames = []
+  if (!monitor || !(monitor.width > 0 && monitor.height > 0)) return frames
+  for (var i = 0; i < windows.length; i++) {
+    var data = windows[i].lastIpcObject
+    if (!data || data.hidden || data.mapped === false || !data.at || !data.size) continue
+    var x = (data.at[0] - monitor.x) / monitor.width
+    var y = (data.at[1] - monitor.y) / monitor.height
+    var w = data.size[0] / monitor.width
+    var h = data.size[1] / monitor.height
+    if (w <= 0 || h <= 0 || x + w <= 0 || y + h <= 0 || x >= 1 || y >= 1) continue
+    // Paint back to front. An unranked client has never received focus.
+    frames.push({window: windows[i], x: x, y: y, width: w, height: h,
+      layer: data.fullscreen ? 2 : data.floating ? 1 : 0,
+      rank: data.focusHistoryID >= 0 ? data.focusHistoryID : Number.MAX_VALUE, index: i})
+  }
+  return frames.sort(function(a, b) { return a.layer - b.layer || b.rank - a.rank || a.index - b.index })
+}
+
 // All of the monitor's own slots, empty or not, then any workspaces visiting
 // from an unplugged monitor's block. `workspaces` is a list of
 // { id, monitor } with the monitor's connector name.

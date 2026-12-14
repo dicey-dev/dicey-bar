@@ -31,6 +31,38 @@ import "MODEL" as Model
 TestCase {
     name: "WorkspaceIds"
 
+    function test_preview_follows_workspace_to_wider_screen() {
+        var home = {name: "eDP-1", width: 1920, height: 1080}
+        var wide = {name: "HDMI-A-1", width: 2560, height: 1080}
+        var monitor = {name: wide.name, x: -2560, y: 0}
+        var bounds = Model.previewBounds(monitor, [home, wide], home)
+        compare(bounds, {x: -2560, y: 0, width: 2560, height: 1080})
+        compare(Model.previewBounds(null, [home, wide], home), home)
+    }
+
+    function test_preview_uses_logical_monitor_coordinates_and_stacks_floaters() {
+        var monitor = {x: -1280, y: 80, width: 1280, height: 720}
+        function window(x, floating, hidden) {
+            return {lastIpcObject: {at: [x, 116], size: [640, 360], floating: floating, hidden: hidden}}
+        }
+        var left = window(-1280), right = window(-640), dialog = window(-1320, true)
+        var frames = Model.previewFrames([dialog, left, right, window(-1280, false, true), window(10)], monitor)
+        compare(frames.length, 3)
+        compare(frames[0].window, left)
+        compare(frames[1].x, 0.5)
+        compare(frames[1].y, 0.05)
+        compare(frames[1].width, 0.5)
+        compare(frames[1].height, 0.5)
+        compare(frames[2].window, dialog)
+        verify(frames[2].x < 0) // clip the overhang, don't squash the image
+        compare(Model.previewFrames([], monitor), [])
+
+        left.lastIpcObject.focusHistoryID = 0
+        right.lastIpcObject.focusHistoryID = -1
+        frames = Model.previewFrames([left, right], monitor)
+        compare(frames[1].window, left)
+    }
+
     function test_empty_monitor_still_shows_all_ten_slots() {
         compare(Model.workspaceIds(0, 10, [], "eDP-1"), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
         compare(Model.workspaceIds(1, 10, [], "HDMI-A-1"), [11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
