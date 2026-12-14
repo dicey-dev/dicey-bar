@@ -1,0 +1,6 @@
+{
+  "preview.empty": "Empty workspace",
+  "preview.windows": { "one": "%1 window", "other": "%1 windows" },
+  "preview.current": "Current",
+  "preview.switch": "Click to switch"
+}

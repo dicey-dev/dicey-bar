@@ -113,6 +113,7 @@ BarWidget {
   property real wheelAccumulator: 0
 
   function scrollWorkspaces(delta) {
+    close()
     var wheel = Util.wheelSteps(root.wheelAccumulator, delta)
     root.wheelAccumulator = wheel.remainder
     if (wheel.steps === 0) return
@@ -167,6 +168,70 @@ BarWidget {
   implicitWidth: grid.implicitWidth + trailingGap
   implicitHeight: grid.implicitHeight
 
+  // Share one passive popup across the row. Only the first tile needs a
+  // dwell, and the grace period bridges both tile gaps and the trip to the card.
+  property Item hoveredTile: null
+  property int previewId: 0
+  readonly property int openPanelIndicatorWidth: metrics.tileWidth
+  readonly property int openPanelIndicatorHeight: metrics.tileHeight
+  readonly property real openPanelIndicatorOffset: {
+    var tile = tiles.itemAt(ids.indexOf(previewId))
+    if (!tile) return 0
+    return vertical ? tile.y + (tile.height - height) / 2 : tile.x + (tile.width - width) / 2
+  }
+  readonly property bool canPreview: visible && !underFullscreen && setting("preview", true) !== false
+    && !!bar && !bar.barHidden && !bar.barDragSource && (!bar.activePopout || bar.activePopout === root)
+
+  function close() {
+    dwell.stop()
+    preview.open = false
+  }
+
+  function previewTile(tile) {
+    if (!tile || !tile.tooltipHovered || !canPreview) return
+    if (!preview.open) {
+      // Resize and layout changes don't always send updated geometry.
+      Hyprland.refreshToplevels()
+      Hyprland.refreshWorkspaces()
+    }
+    previewId = tile.workspaceId
+    preview.open = true
+  }
+
+  onCanPreviewChanged: if (!canPreview) close()
+  onIdsChanged: if (previewId && ids.indexOf(previewId) < 0) close()
+  onHoveredTileChanged: {
+    dwell.stop()
+    if (!hoveredTile) return
+    if (preview.open) previewTile(hoveredTile)
+    else dwell.start()
+  }
+
+  Timer {
+    id: dwell
+    interval: 220
+    onTriggered: root.previewTile(root.hoveredTile)
+  }
+
+  Timer {
+    interval: 180
+    running: preview.open && !root.hoveredTile && !preview.containsMouse
+    onTriggered: root.close()
+  }
+
+  WorkspacePreview {
+    id: preview
+    anchorItem: root
+    bar: root.bar
+    owner: root
+    workspace: visible ? root.workspaceById(root.previewId) : null
+    number: Model.label(root.previewId, root.slots)
+    onChosen: {
+      if (root.previewId > 0 && root.previewId !== root.activeWorkspaceId()) root.focusWorkspace(root.previewId)
+      root.close()
+    }
+  }
+
   GridLayout {
     id: grid
     anchors.fill: parent
@@ -176,6 +241,7 @@ BarWidget {
     rowSpacing: root.vertical ? Style.space(2) : 0
 
     Repeater {
+      id: tiles
       // A count, not the id list, so tiles survive workspaces coming and going
       // and their colors fade instead of being rebuilt.
       model: root.ids.length
@@ -201,7 +267,12 @@ BarWidget {
         fontSize: Style.font.body
         fixedWidth: root.metrics.slotWidth
         fixedHeight: root.metrics.slotHeight
+        onTooltipHoveredChanged: {
+          if (tooltipHovered) root.hoveredTile = tileButton
+          else if (root.hoveredTile === tileButton) root.hoveredTile = null
+        }
         onPressed: function() {
+          root.close()
           if (shown) root.cycleLayout()
           else if (workspaceId > 0) root.focusWorkspace(workspaceId)
         }
