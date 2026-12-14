@@ -397,6 +397,7 @@ Item {
       property var panel: null
       property Item card: null
       property QtObject barRef: null
+      readonly property bool preview: panel instanceof Widgets.WorkspacePreview
 
       Binding {
         target: chrome.panel
@@ -407,13 +408,14 @@ Item {
       Binding {
         target: chrome.panel
         property: "borderSpec"
-        value: chrome.barRef ? chrome.barRef.dockedPopupBorderSpec : Border.none()
+        value: chrome.barRef && !chrome.preview ? chrome.barRef.dockedPopupBorderSpec : Border.none()
         when: chrome.panel !== null && chrome.barRef !== null && "borderSpec" in chrome.panel
       }
       Binding {
         target: chrome.card
         property: "color"
-        value: chrome.barRef ? chrome.barRef.dockedPopupSurface : Commons.Color.popups.background
+        value: chrome.preview ? chrome.panel.glassSurface
+          : chrome.barRef ? chrome.barRef.dockedPopupSurface : Commons.Color.popups.background
         when: chrome.card !== null && chrome.barRef !== null
       }
       Binding {
