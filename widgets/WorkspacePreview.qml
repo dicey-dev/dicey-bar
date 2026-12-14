@@ -20,7 +20,7 @@ PopupCard {
 
   triggerMode: "hover"
   padding: 0
-  contentWidth: fittedContentWidth(Style.space(288))
+  contentWidth: fittedContentWidth(Style.space(720))
   contentHeight: fittedContentHeight(column.implicitHeight)
   BackgroundEffect.blurRegion: Region {
     item: column
@@ -70,6 +70,7 @@ PopupCard {
     Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
     RowLayout {
+      id: header
       anchors.horizontalCenter: parent.horizontalCenter
       width: parent.width - Style.space(16)
       height: implicitHeight + Style.space(12)
@@ -106,7 +107,9 @@ PopupCard {
     Item {
       id: desktop
       anchors.horizontalCenter: parent.horizontalCenter
-      width: Math.min(parent.width, Math.round(Style.space(220) * root.aspect))
+      readonly property real maxHeight: Util.clamp(root.availableCardHeight - root.verticalContentInset
+        - header.height - footer.height, 0, Style.space(540))
+      width: Math.min(parent.width, Math.floor(maxHeight * root.aspect))
       height: Math.round(width / root.aspect)
       clip: true
       LayoutMirroring.enabled: false
@@ -155,6 +158,7 @@ PopupCard {
     }
 
     RowLayout {
+      id: footer
       anchors.horizontalCenter: parent.horizontalCenter
       width: parent.width - Style.space(16)
       height: implicitHeight + Style.space(12)
