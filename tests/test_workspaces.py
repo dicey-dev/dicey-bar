@@ -323,6 +323,15 @@ TestCase {
 
 
 class WorkspacesWiringTest(unittest.TestCase):
+    def test_hover_preview_is_borderless_at_both_layers(self):
+        chrome = BAR.read_text()
+        self.assertIn("panel instanceof Widgets.WorkspacePreview", chrome)
+        self.assertIn("!chrome.preview ? chrome.barRef.dockedPopupBorderSpec : Border.none()", chrome)
+        preview = WIDGET.with_name("WorkspacePreview.qml").read_text()
+        self.assertNotIn("border.width", preview)
+        self.assertNotIn("border.color", preview)
+        self.assertNotIn("anchors.margins", preview)
+
     def test_bar_overrides_stock_workspaces_with_own_widget(self):
         source = BAR.read_text()
         self.assertIn('import "widgets" as Widgets', source)

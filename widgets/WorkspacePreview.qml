@@ -19,9 +19,13 @@ PopupCard {
   signal chosen()
 
   triggerMode: "hover"
-  padding: Style.space(6)
+  padding: 0
   contentWidth: fittedContentWidth(Style.space(288))
   contentHeight: fittedContentHeight(column.implicitHeight)
+  BackgroundEffect.blurRegion: Region {
+    item: column
+    radius: root.bar ? root.bar.dockedPopupRadius : Style.cornerRadius
+  }
 
   readonly property var bounds: Model.previewBounds(workspace ? workspace.monitor : null, Quickshell.screens, popupScreen)
   readonly property real aspect: bounds && bounds.width > 0 && bounds.height > 0 ? bounds.width / bounds.height : 1
@@ -37,6 +41,9 @@ PopupCard {
   }
   readonly property bool current: !!workspace && workspace.active
   readonly property color ink: Commons.Color.bar.text
+  readonly property color tint: Commons.Color.bar.background
+  // Keep captions legible even when the compositor has blur switched off.
+  readonly property color glassSurface: Qt.rgba(tint.r, tint.g, tint.b, 0.84)
 
   function appId(win) {
     return win && win.wayland ? win.wayland.appId : ""
@@ -59,12 +66,13 @@ PopupCard {
   Column {
     id: column
     width: parent.width
-    spacing: Style.space(5)
 
     Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
     RowLayout {
-      width: parent.width
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: parent.width - Style.space(16)
+      height: implicitHeight + Style.space(12)
       spacing: Style.space(6)
 
       Rectangle {
@@ -90,18 +98,17 @@ PopupCard {
       Caption {
         text: root.current ? strings.t("preview.current")
           : root.frames.length ? strings.tn("preview.windows", root.frames.length).arg(Commons.I18n.formatNumber(root.frames.length)) : ""
-        opacity: 0.72
+        opacity: 0.86
         font.pixelSize: Style.font.caption
       }
     }
 
-    ClippingRectangle {
+    Item {
       id: desktop
       anchors.horizontalCenter: parent.horizontalCenter
       width: Math.min(parent.width, Math.round(Style.space(220) * root.aspect))
       height: Math.round(width / root.aspect)
-      radius: Style.space(5)
-      color: Commons.Color.background
+      clip: true
       LayoutMirroring.enabled: false
 
       Image {
@@ -109,6 +116,7 @@ PopupCard {
         source: root.visible && root.bar ? "file://" + root.bar.stateHome + "/omarchy/current/background" : ""
         sourceSize: Qt.size(width, height)
         asynchronous: true
+        opacity: root.primary ? 0.55 : 1
         cache: false
         fillMode: Image.PreserveAspectCrop
       }
@@ -116,18 +124,15 @@ PopupCard {
       Repeater {
         model: root.frames
 
-        Rectangle {
+        ClippingRectangle {
           id: frame
           required property var modelData
-          required property int index
           readonly property var win: modelData.window
           x: Math.round(modelData.x * desktop.width)
           y: Math.round(modelData.y * desktop.height)
           width: Math.round(modelData.width * desktop.width)
           height: Math.round(modelData.height * desktop.height)
-          color: Commons.Color.bar.background
-          border.width: 1
-          border.color: index === root.frames.length - 1 ? Commons.Color.accent : Commons.Color.popups.border
+          color: root.tint
           radius: Style.space(3)
 
           Image {
@@ -142,7 +147,6 @@ PopupCard {
           ScreencopyView {
             id: still
             anchors.fill: parent
-            anchors.margins: 1
             captureSource: frame.win ? frame.win.wayland : null
             live: false
           }
@@ -151,7 +155,9 @@ PopupCard {
     }
 
     RowLayout {
-      width: parent.width
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: parent.width - Style.space(16)
+      height: implicitHeight + Style.space(12)
       spacing: Style.space(4)
 
       Repeater {
@@ -178,7 +184,7 @@ PopupCard {
       Caption {
         text: root.workspace && root.frames.length ? root.workspace.lastIpcObject.tiledLayout || ""
           : root.current ? "" : strings.t("preview.switch")
-        opacity: 0.72
+        opacity: 0.86
         font.pixelSize: Style.font.caption
       }
     }
