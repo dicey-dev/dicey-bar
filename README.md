@@ -31,8 +31,9 @@ other center widgets. The clock stays where it is:
 ![Center island expanded on hover, with indicators to the left of the clock and more widgets to the right](docs/screenshots/island-center-hover.png)
 
 Hover a workspace number to see where each app sits. The highlighted tile
-shows the last focused window. Slide across the numbers to compare workspaces,
-then click the preview to switch. Clicking the active number still cycles layouts.
+shows the last focused window. Slide or scroll across the numbers to compare
+workspaces while the preview stays open, then click the preview to switch.
+Clicking the active number still cycles layouts.
 
 ![Workspace 6 showing VS Code, Ghostty and Zen Browser while workspace 7 stays active](docs/screenshots/workspace-preview.png)
 

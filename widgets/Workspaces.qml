@@ -113,7 +113,6 @@ BarWidget {
   property real wheelAccumulator: 0
 
   function scrollWorkspaces(delta) {
-    close()
     var wheel = Util.wheelSteps(root.wheelAccumulator, delta)
     root.wheelAccumulator = wheel.remainder
     if (wheel.steps === 0) return
@@ -124,7 +123,15 @@ BarWidget {
     var index = ids.indexOf(root.activeWorkspaceId())
     if (index === -1) return
     var target = ids[Util.clamp(index - wheel.steps, 0, ids.length - 1)]
-    if (target !== ids[index]) root.focusWorkspace(target)
+    if (target !== ids[index]) {
+      root.focusWorkspace(target)
+      if (root.canPreview) {
+        Hyprland.refreshToplevels()
+        showPreview(target)
+      }
+    } else if (preview.open && root.canPreview) {
+      showPreview(target)
+    }
   }
 
   // Clicking the workspace a monitor shows cycles its layout, as Super + L
@@ -187,15 +194,21 @@ BarWidget {
     preview.open = false
   }
 
-  function previewTile(tile) {
-    if (!tile || !tile.tooltipHovered || !canPreview) return
+  function showPreview(id) {
+    if (!(id > 0) || !canPreview) return
+    dwell.stop()
     if (!preview.open) {
       // Resize and layout changes don't always send updated geometry.
       Hyprland.refreshToplevels()
       Hyprland.refreshWorkspaces()
     }
-    previewId = tile.workspaceId
+    previewId = id
     preview.open = true
+  }
+
+  function previewTile(tile) {
+    if (!tile || !tile.tooltipHovered) return
+    showPreview(tile.workspaceId)
   }
 
   onCanPreviewChanged: if (!canPreview) close()
@@ -222,6 +235,7 @@ BarWidget {
   WorkspacePreview {
     id: preview
     anchorItem: root
+    targetTile: tiles.itemAt(root.ids.indexOf(root.previewId))
     bar: root.bar
     owner: root
     workspace: visible ? root.workspaceById(root.previewId) : null

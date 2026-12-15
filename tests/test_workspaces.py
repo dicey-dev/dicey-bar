@@ -106,6 +106,19 @@ TestCase {
         compare(mRects[1], {x: 6, y: 6, width: 332, height: 203})
     }
 
+    function test_caret_offset_tracks_tile_and_clamps_inside_card_corners() {
+        // Left-clamped popup: anchor at x=36 width=200, popup width=360, screen=2560, margin=4 -> popup at x=4.
+        compare(Model.caretOffset(36, 200, 10, 360, 2560, 4, 8, 24), 42)
+        compare(Model.caretOffset(36, 200, 110, 360, 2560, 4, 8, 24), 142)
+        // Clamps safely inside the card's corner radius when a tile is near the screen edge.
+        compare(Model.caretOffset(4, 200, 0, 360, 2560, 4, 8, 24), 22)
+        compare(Model.caretOffset(2356, 200, 200, 360, 2560, 4, 8, 24), 338)
+        // Centered popup far from screen edges: anchor at x=900 width=200 -> popup at x=820.
+        compare(Model.caretOffset(900, 200, 100, 360, 2560, 4, 8, 24), 180)
+        // Narrow card where corners meet falls back to center.
+        compare(Model.caretOffset(0, 20, 10, 30, 2560, 4, 8, 24), 15)
+    }
+
     function test_preview_uses_logical_monitor_coordinates_and_stacks_floaters() {
         var monitor = {x: -1280, y: 80, width: 1280, height: 720}
         function window(x, floating, hidden) {
@@ -421,14 +434,26 @@ TestCase {
 
 
 class WorkspacesWiringTest(unittest.TestCase):
-    def test_hover_preview_is_borderless_at_both_layers(self):
+    def test_hover_preview_uses_contrasting_surface_and_sliding_caret(self):
         chrome = BAR.read_text()
         self.assertIn("panel instanceof Widgets.WorkspacePreview", chrome)
         self.assertIn("!chrome.preview ? chrome.barRef.dockedPopupBorderSpec : Border.none()", chrome)
         preview = WIDGET.with_name("WorkspacePreview.qml").read_text()
+        self.assertIn('readonly property color glassSurface: "transparent"', preview)
+        self.assertIn("BorderSurface {", preview)
+        self.assertIn("Border.flat(root.cardBorderColor, 1)", preview)
+        self.assertIn("Model.caretOffset(", preview)
+        self.assertIn("PathCubic {", preview)
         self.assertNotIn("border.width", preview)
         self.assertNotIn("border.color", preview)
         self.assertNotIn("anchors.margins", preview)
+
+    def test_scroll_workspaces_keeps_preview_open(self):
+        source = WIDGET.read_text()
+        scroll = source[source.index("function scrollWorkspaces(delta)"):]
+        scroll = scroll[: scroll.index("function cycleLayout()")]
+        self.assertNotIn("close()", scroll)
+        self.assertIn("showPreview(target)", scroll)
 
     def test_hover_preview_shows_app_icons_not_window_capture(self):
         preview = WIDGET.with_name("WorkspacePreview.qml").read_text()
@@ -510,6 +535,208 @@ class WorkspacesModelTest(unittest.TestCase):
     def test_tile_metrics(self):
         result = run_qml_test(METRICS_QML, "tile_metrics")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_preview_caret_tracks_ancestor_and_tile_layout_movement(self):
+        stub_modules = {
+            "Quickshell": {
+                "singleton Quickshell": """QtObject {
+                    readonly property var screens: [{name: "HDMI-A-1", width: 2560, height: 1440}]
+                    function iconPath(name, fallback) { return "" }
+                }""",
+                "singleton DesktopEntries": """QtObject {
+                    function heuristicLookup(id) { return null }
+                }""",
+                "Region": "QtObject { property var item: null; property real radius: 0 }",
+            },
+            "Quickshell.Wayland": {
+                "BackgroundEffect": "QtObject { property var blurRegion: null }",
+            },
+            "Quickshell.Widgets": {
+                "ClippingRectangle": "Rectangle { clip: true }",
+            },
+            "qs.Commons": {
+                "singleton Color": """QtObject {
+                    readonly property color accent: "#7aa2f7"
+                    readonly property var bar: ({ text: "#c0caf5", background: "#15161f" })
+                }""",
+                "singleton Style": """QtObject {
+                    readonly property int cornerRadius: 8
+                    readonly property bool reduceMotion: true
+                    readonly property var easeOut: [0.22, 1, 0.36, 1, 1, 1]
+                    readonly property var font: ({ family: "monospace", caption: 10, bodySmall: 11, body: 12, title: 14 })
+                    function space(n) { return n }
+                    function duration(ms) { return ms }
+                }""",
+                "singleton I18n": "QtObject { property bool rightToLeft: false }",
+                "singleton Util": """QtObject {
+                    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
+                }""",
+                "singleton Border": """QtObject {
+                    function none() { return {width: 0, color: "transparent"} }
+                    function flat(color, width) { return {width: width, color: color} }
+                    function top(spec) { return spec ? spec.width : 0 }
+                    function bottom(spec) { return spec ? spec.width : 0 }
+                }""",
+                "Translations": """QtObject {
+                    property url directory
+                    function t(key) { return key }
+                }""",
+            },
+            "qs.Ui": {
+                "BorderSurface": """Rectangle {
+                    property var borderSpec: null
+                    readonly property real contentTopInset: borderSpec ? borderSpec.width : 0
+                    readonly property real contentRightInset: borderSpec ? borderSpec.width : 0
+                    readonly property real contentBottomInset: borderSpec ? borderSpec.width : 0
+                    readonly property real contentLeftInset: borderSpec ? borderSpec.width : 0
+                }""",
+                "PopupCard": """Item {
+                    id: card
+                    property Item anchorItem: null
+                    property QtObject bar: null
+                    property var owner: null
+                    property string triggerMode: "hover"
+                    property int padding: 0
+                    property int margin: 6
+                    property int contentWidth: 360
+                    property int contentHeight: 200
+                    property bool open: false
+                    property var anchorWindow: null
+                    property var popupScreen: ({name: "HDMI-A-1", width: 2560, height: 1440})
+                    readonly property real availableCardHeight: 1400
+                    readonly property real verticalContentInset: 0
+                    function fittedContentWidth(w) { return Math.round(w) }
+                    function fittedContentHeight(h) { return Math.round(h) }
+                    width: contentWidth
+                    height: contentHeight
+                }""",
+            },
+        }
+        test_qml = """
+import QtQuick
+import QtTest
+import "widgets" as Widgets
+import qs.Commons as Commons
+
+TestCase {
+    name: "WorkspacePreviewCaret"
+    width: 2560
+    height: 1440
+    when: windowShown
+
+    Item {
+        id: barWindow
+        width: 2560
+        height: 30
+        readonly property Item contentItem: barWindow
+
+        Item {
+            id: island
+            x: 36
+            y: 0
+            width: 220
+            height: 30
+
+            Item {
+                id: workspaces
+                x: 0
+                y: 0
+                width: 200
+                height: 30
+
+                Item {
+                    id: tile
+                    x: 1
+                    y: 0
+                    width: 18
+                    height: 30
+                }
+            }
+        }
+    }
+
+    QtObject {
+        id: fakeBar
+        property string position: "top"
+        property int dockedPopupRadius: 8
+        property string stateHome: "/tmp"
+        property var shell: null
+    }
+
+    Widgets.WorkspacePreview {
+        id: preview
+        bar: fakeBar
+        anchorItem: workspaces
+        anchorWindow: barWindow
+        targetTile: tile
+        workspace: null
+        number: "1"
+        open: true
+        visible: true
+    }
+
+    function test_caret_updates_when_ancestor_or_tile_moves_without_changing_target_tile() {
+        // island.x=36, tile center=10 -> anchor+tile=46; popup clamped to margin=4 -> caret=42.
+        compare(preview.targetCaret, 42)
+
+        // Move ancestor island within clamped zone (x=36 -> x=56) without changing targetTile.
+        island.x = 56
+        compare(preview.targetCaret, 62)
+
+        // Move ancestor island past clamp threshold (x=100 -> ideal popup x=20, tile at 110 -> caret=90).
+        island.x = 100
+        compare(preview.targetCaret, 90)
+
+        // Move targetTile directly (e.g. RTL reflow) without changing targetTile reference.
+        tile.x = 101
+        compare(preview.targetCaret, 190)
+
+        // Closing pauses tracking; reopening picks up movement that occurred while closed.
+        preview.open = false
+        preview.visible = false
+        island.x = 50
+        preview.open = true
+        preview.visible = true
+        compare(preview.targetCaret, 156)
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for mod, types in stub_modules.items():
+                mod_dir = root.joinpath(*mod.split("."))
+                mod_dir.mkdir(parents=True)
+                lines = [f"module {mod}"]
+                for decl, body in types.items():
+                    singleton = decl.startswith("singleton ")
+                    name = decl.split()[-1]
+                    header = "import QtQuick\n"
+                    if singleton:
+                        header = "pragma Singleton\n" + header
+                    (mod_dir / f"{name}.qml").write_text(header + body + "\n")
+                    prefix = "singleton " if singleton else ""
+                    lines.append(f"{prefix}{name} 1.0 {name}.qml")
+                (mod_dir / "qmldir").write_text("\n".join(lines) + "\n")
+
+            widgets_copy = root / "widgets"
+            widgets_copy.mkdir()
+            # BackgroundEffect is a Quickshell C++ attached type unavailable to bare qmltestrunner.
+            preview_src = re.sub(
+                r"BackgroundEffect\.blurRegion:\s*Region\s*\{[^}]*\}",
+                "",
+                WIDGET.with_name("WorkspacePreview.qml").read_text(),
+            )
+            (widgets_copy / "WorkspacePreview.qml").write_text(preview_src)
+            (widgets_copy / "WorkspacesModel.js").write_text(MODEL.read_text())
+
+            fixture = root / "tst_preview_caret.qml"
+            fixture.write_text(test_qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-import", str(root), "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
