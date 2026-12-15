@@ -30,11 +30,11 @@ other center widgets. The clock stays where it is:
 
 ![Center island expanded on hover, with indicators to the left of the clock and more widgets to the right](docs/screenshots/island-center-hover.png)
 
-Hover a workspace number to see its windows. Slide across the numbers to
-compare workspaces, then click the thumbnail to switch. Clicking the active
-number still cycles layouts.
+Hover a workspace number to see where each app sits. The highlighted tile
+shows the last focused window. Slide across the numbers to compare workspaces,
+then click the preview to switch. Clicking the active number still cycles layouts.
 
-![Workspace 6 showing three tiled terminals while workspace 7 stays active](docs/screenshots/workspace-preview.png)
+![Workspace 6 showing VS Code, Ghostty and Zen Browser while workspace 7 stays active](docs/screenshots/workspace-preview.png)
 
 Click the monitor icon in the right island to open the built-in **Displays**
 panel — drag-and-drop monitor arrangement, Extend/Mirror toggle, per-monitor
@@ -100,10 +100,9 @@ omarchy bar move omarchy.weather --section center --index 0
 omarchy bar set omarchy.clock format HH:mm
 ```
 
-Workspace previews are on by default. They show window titles and still images
-from the hovered workspace, including inactive windows. The bar keeps them in
-memory only while the card is visible. If a window can't be captured, its app
-icon appears instead. To turn previews off, run
+Workspace previews are on by default. They use app icons and names without
+capturing window contents. The footer can show a window title, even for an
+inactive workspace. To turn previews off, run
 `omarchy bar set omarchy.workspaces preview false --json`. Use `true` to re-enable them.
 
 `left` and `right` become the outer islands. The center island holds

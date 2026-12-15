@@ -38,6 +38,72 @@ TestCase {
         var bounds = Model.previewBounds(monitor, [home, wide], home)
         compare(bounds, {x: -2560, y: 0, width: 2560, height: 1080})
         compare(Model.previewBounds(null, [home, wide], home), home)
+
+        var reserved = {name: wide.name, x: 0, y: 0, lastIpcObject: {reserved: [0, 31, 0, 0]}}
+        compare(Model.previewBounds(reserved, [home, wide], home), {x: 0, y: 31, width: 2560, height: 1049})
+        var badReserved = {name: wide.name, x: 0, y: 0, lastIpcObject: {reserved: [0, 2000, 0, 0]}}
+        compare(Model.previewBounds(badReserved, [home, wide], home), {x: 0, y: 0, width: 2560, height: 1080})
+    }
+
+    function test_tile_rects_keep_exact_uniform_gaps_across_dwindle_and_columns() {
+        // Real 3-column ultrawide layout with top bar reserved=31, gaps_out=6, gaps_in=8.
+        var bounds = {x: 0, y: 31, width: 2560, height: 1049}
+        function client(x, y, w, h, floating, fullscreen) {
+            return {lastIpcObject: {at: [x, y], size: [w, h], floating: !!floating, fullscreen: !!fullscreen}}
+        }
+        var cols = Model.previewFrames([
+            client(6, 37, 1270, 1037),
+            client(1284, 37, 630, 1037),
+            client(1922, 37, 632, 1037)
+        ], bounds)
+        var rects = Model.tileRects(cols, 344, 141, 6)
+        compare(rects.length, 3)
+        compare(rects[0].x, 6)
+        compare(rects[0].y, 6)
+        compare(rects[0].y + rects[0].height, 141 - 6)
+        compare(rects[1].x - (rects[0].x + rects[0].width), 6)
+        compare(rects[2].x - (rects[1].x + rects[1].width), 6)
+        compare(rects[2].x + rects[2].width, 344 - 6)
+        compare(rects[1].y, 6)
+        compare(rects[2].y, 6)
+
+        // 4-window dwindle layout (50% left, 50%x50% top-right, 25%x50% bottom-mid & bottom-right).
+        var screen = {x: 0, y: 0, width: 1600, height: 1000}
+        var dwindle = Model.previewFrames([
+            client(10, 10, 785, 980),
+            client(805, 10, 785, 485),
+            client(805, 505, 387, 485),
+            client(1202, 505, 388, 485)
+        ], screen)
+        var dRects = Model.tileRects(dwindle, 344, 215, 6)
+        compare(dRects[0].x, 6)
+        compare(dRects[0].y, 6)
+        compare(dRects[0].y + dRects[0].height, 215 - 6)
+        compare(dRects[1].x - (dRects[0].x + dRects[0].width), 6)
+        compare(dRects[2].x - (dRects[0].x + dRects[0].width), 6)
+        compare(dRects[2].y - (dRects[1].y + dRects[1].height), 6)
+        compare(dRects[3].y - (dRects[1].y + dRects[1].height), 6)
+        compare(dRects[3].x - (dRects[2].x + dRects[2].width), 6)
+        compare(dRects[1].x + dRects[1].width, 344 - 6)
+        compare(dRects[3].x + dRects[3].width, 344 - 6)
+        compare(dRects[2].y + dRects[2].height, 215 - 6)
+        compare(dRects[3].y + dRects[3].height, 215 - 6)
+
+        // Zero-gap touching tiled windows still render with exact uniform miniature gaps.
+        var flush = Model.previewFrames([client(0, 0, 800, 1000), client(800, 0, 800, 1000)], screen)
+        var fRects = Model.tileRects(flush, 344, 215, 6)
+        compare(fRects[0].x, 6)
+        compare(fRects[1].x - (fRects[0].x + fRects[0].width), 6)
+        compare(fRects[1].x + fRects[1].width, 344 - 6)
+
+        // Floating overhangs keep negative coordinates; fullscreen fills inside the outer margin.
+        var mixed = Model.previewFrames([
+            client(-100, 100, 400, 300, true, false),
+            client(0, 0, 1600, 1000, false, true)
+        ], screen)
+        var mRects = Model.tileRects(mixed, 344, 215, 6)
+        verify(mRects[0].x < 0)
+        compare(mRects[1], {x: 6, y: 6, width: 332, height: 203})
     }
 
     function test_preview_uses_logical_monitor_coordinates_and_stacks_floaters() {
@@ -61,6 +127,38 @@ TestCase {
         right.lastIpcObject.focusHistoryID = -1
         frames = Model.previewFrames([left, right], monitor)
         compare(frames[1].window, left)
+    }
+
+    function test_app_candidates_prefer_wayland_then_hyprland_class() {
+        var win = {wayland: {appId: "org.gnome.Nautilus"},
+            lastIpcObject: {class: "org.gnome.Nautilus", initialClass: "nautilus"}}
+        compare(Model.appCandidates(win), ["org.gnome.Nautilus", "org.gnome.nautilus", "nautilus"])
+        compare(Model.appCandidates({wayland: {appId: "firefox"}, lastIpcObject: {class: "firefox"}}), ["firefox"])
+    }
+
+    function test_app_candidates_fall_back_without_a_wayland_handle() {
+        var ipc = {class: "Alacritty", initialClass: "Alacritty-scratch"}
+        compare(Model.appCandidates({wayland: null, lastIpcObject: ipc}),
+            ["Alacritty", "alacritty", "Alacritty-scratch", "alacritty-scratch"])
+        compare(Model.appCandidates({lastIpcObject: {class: "", initialClass: "  steam_app_123 "}}), ["steam_app_123"])
+        compare(Model.appCandidates({wayland: {appId: ""}, lastIpcObject: {class: "kitty"}}), ["kitty"])
+        compare(Model.appCandidates({wayland: {appId: "org.omarchy.nvim"}}), ["org.omarchy.nvim", "nvim"])
+    }
+
+    function test_app_candidates_are_empty_when_nothing_usable() {
+        compare(Model.appCandidates(null), [])
+        compare(Model.appCandidates(undefined), [])
+        compare(Model.appCandidates({}), [])
+        compare(Model.appCandidates({wayland: {}, lastIpcObject: {class: "", initialClass: ""}}), [])
+        compare(Model.appCandidates({wayland: {appId: 5}, lastIpcObject: {class: null, initialClass: {}}}), [])
+    }
+
+    function test_app_candidates_are_safe_icon_names() {
+        var bad = ["/usr/bin/vim", "file:///tmp/x.png", "https://example.com/a", "../../etc/passwd",
+            "a b", "x;rm -rf ~", "$(id)", "icon\nname", ".hidden", "a".repeat(200)]
+        for (var i = 0; i < bad.length; i++)
+            compare(Model.appCandidates({wayland: {appId: bad[i]}, lastIpcObject: {class: bad[i]}}), [], bad[i])
+        compare(Model.appCandidates({wayland: {appId: "/opt/x"}, lastIpcObject: {class: "code-oss"}}), ["code-oss"])
     }
 
     function test_empty_monitor_still_shows_all_ten_slots() {
@@ -331,6 +429,14 @@ class WorkspacesWiringTest(unittest.TestCase):
         self.assertNotIn("border.width", preview)
         self.assertNotIn("border.color", preview)
         self.assertNotIn("anchors.margins", preview)
+
+    def test_hover_preview_shows_app_icons_not_window_capture(self):
+        preview = WIDGET.with_name("WorkspacePreview.qml").read_text()
+        for capture in ("ScreencopyView", "captureSource", "ScreencopyManager", "hasContent"):
+            self.assertNotIn(capture, preview)
+        self.assertNotIn("id: header", preview)
+        self.assertIn("Model.appCandidates(", preview)
+        self.assertIn("Model.tileRects(", preview)
 
     def test_bar_overrides_stock_workspaces_with_own_widget(self):
         source = BAR.read_text()
