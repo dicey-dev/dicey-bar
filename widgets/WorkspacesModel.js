@@ -187,6 +187,21 @@ function tileRects(frames, width, height, gap) {
   return rects
 }
 
+// Position of the preview card's bar-facing caret along the card's edge,
+// matching PopupCard's centering and screen-edge clamping.
+function caretOffset(anchorOrigin, anchorSpan, tileCenter, popupSpan, screenSpan, margin, radius, caretSpan) {
+  if (!(popupSpan > 0)) return 0
+  var ideal = anchorOrigin + anchorSpan / 2 - popupSpan / 2
+  var popupPos = screenSpan > 0
+    ? Math.max(margin, Math.min(ideal, screenSpan - popupSpan - margin))
+    : ideal
+  var raw = (anchorOrigin + tileCenter) - Math.round(popupPos)
+  var minCenter = radius + caretSpan / 2 + 2
+  var maxCenter = popupSpan - radius - caretSpan / 2 - 2
+  if (maxCenter < minCenter) return popupSpan / 2
+  return Math.max(minCenter, Math.min(maxCenter, raw))
+}
+
 // Hyprland reports global logical coordinates, including negative origins.
 // Keep partially visible windows intact and let the miniature clip the edges.
 function previewFrames(windows, monitor) {
