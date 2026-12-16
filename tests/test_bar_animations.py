@@ -702,6 +702,200 @@ Item {
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_empty_tray_reveals_and_opens_drop_pocket_during_widget_drag(self):
+        source = SOURCE.read_text()
+        self.assertIn("readonly property bool traySectionDragActive: !!barDragSource && !barDragSource.hostsTraySection", source)
+        self.assertIn("id: trayDropPocket", source)
+        self.assertIn("tray: intoTraySection ? traySectionZoneRect(traySlot) : null", source)
+        zone_fn = extract_qml_function(source, "function traySectionZoneRect(traySlot)")
+        rect_fn = extract_qml_function(source, "function zoneRectInScene(item)")
+
+        qml = f"""
+import QtQuick
+import QtTest
+
+Item {{
+    id: root
+    width: 600; height: 40
+    property bool vertical: false
+    property int barSize: 26
+    property var barDragSource: null
+    property var barDragWindow: null
+    property string barDragTargetRegion: ""
+    readonly property bool traySectionDragActive: !!barDragSource && !barDragSource.hostsTraySection
+    property var trayEntries: []
+
+    function slotWindow(slot) {{ return slot ? slot.winRef : null }}
+    function sameWindow(a, b) {{ return !!a && a === b }}
+    {rect_fn}
+    {zone_fn}
+
+    QtObject {{ id: winA }}
+    QtObject {{ id: winB }}
+
+    Component {{
+        id: traySectionComponent
+        Item {{
+            id: traySectionRoot
+            property var hostSlot: null
+            readonly property var hostWindow: hostSlot ? root.slotWindow(hostSlot) : null
+            readonly property bool dragActive: root.traySectionDragActive && root.sameWindow(root.barDragWindow, hostWindow)
+            readonly property real dragPocketExtent: 27
+            readonly property real contentWidth: traySectionList.width
+            readonly property real contentHeight: traySectionList.height
+            readonly property bool hasExtent: contentWidth > 0 || contentHeight > 0 || dragActive
+
+            implicitWidth: root.vertical
+                ? (hasExtent ? root.barSize : 0)
+                : (dragActive ? Math.max(contentWidth, dragPocketExtent) : contentWidth)
+            implicitHeight: root.vertical
+                ? (dragActive ? Math.max(contentHeight, dragPocketExtent) : contentHeight)
+                : (hasExtent ? root.barSize : 0)
+            width: implicitWidth
+            height: implicitHeight
+
+            Rectangle {{
+                id: trayDropPocket
+                objectName: "trayDropPocket"
+                visible: traySectionRoot.dragActive
+                anchors.fill: parent
+            }}
+
+            Loader {{
+                id: traySectionList
+                active: root.trayEntries.length > 0
+                visible: root.trayEntries.length > 0
+                width: item ? item.implicitWidth : 0
+                height: item ? item.implicitHeight : 0
+                anchors.centerIn: parent
+                sourceComponent: Item {{
+                    implicitWidth: 32
+                    implicitHeight: 26
+                }}
+            }}
+        }}
+    }}
+
+    // Mirrors /usr/share/omarchy/shell/plugins/bar/widgets/Tray.qml's empty-tray lifecycle.
+    component FakeTraySlot: Item {{
+        id: slot
+        property var winRef: null
+        readonly property bool hostsTraySection: true
+        readonly property var activeItem: trayWidget
+        implicitWidth: trayWidget.visible ? trayWidget.implicitWidth : 0
+        implicitHeight: trayWidget.visible ? trayWidget.implicitHeight : 0
+        width: implicitWidth
+        height: implicitHeight
+
+        Item {{
+            id: trayWidget
+            property Item sectionHost: sectionArea
+            readonly property bool barDragging: root.traySectionDragActive === true
+            readonly property int sectionCount: root.trayEntries.length
+            readonly property bool hasDrawer: sectionCount > 0 || barDragging
+            readonly property real sectionExtent: sectionHost ? sectionHost.implicitWidth : 0
+            readonly property real drawerExtent: sectionExtent
+            readonly property real revealExtent: hasDrawer ? drawerExtent : 0
+            readonly property var sectionShown: hasDrawer && revealExtent > 0
+                ? ({{ x: 27, y: 0, width: revealExtent, height: root.barSize }})
+                : null
+
+            visible: hasDrawer
+            implicitWidth: hasDrawer ? 27 + revealExtent : 0
+            implicitHeight: root.barSize
+            width: implicitWidth
+            height: implicitHeight
+
+            Item {{
+                id: sectionArea
+                x: 27
+                implicitWidth: childrenRect.width
+                implicitHeight: childrenRect.height
+            }}
+        }}
+
+        Loader {{
+            id: traySectionLoader
+            parent: trayWidget.sectionHost
+            active: !!trayWidget.sectionHost
+            sourceComponent: traySectionComponent
+        }}
+
+        Binding {{
+            target: traySectionLoader.item
+            property: "hostSlot"
+            when: !!traySectionLoader.item
+            value: slot
+        }}
+    }}
+
+    FakeTraySlot {{ id: traySlotA; winRef: winA; x: 400; y: 0 }}
+    FakeTraySlot {{ id: traySlotB; winRef: winB; x: 400; y: 0 }}
+
+    Item {{
+        id: audioSlotA
+        property var winRef: winA
+        readonly property bool hostsTraySection: false
+    }}
+
+    TestCase {{
+        name: "EmptyTrayDragDrop"
+        when: windowShown
+        function test_empty_tray_drag_lifecycle() {{
+            // At rest with empty tray: hidden, zero width, no drop zone
+            compare(traySlotA.activeItem.visible, false)
+            compare(traySlotA.width, 0)
+            compare(traySlotA.activeItem.sectionHost.implicitWidth, 0)
+            compare(root.traySectionZoneRect(traySlotA), null)
+
+            // Dragging a non-tray widget on winA reveals the tray and opens the drop pocket on winA only
+            root.barDragWindow = winA
+            root.barDragSource = audioSlotA
+            compare(root.traySectionDragActive, true)
+            compare(traySlotA.activeItem.visible, true)
+            compare(traySlotA.activeItem.sectionHost.implicitWidth, 27)
+            compare(traySlotA.width, 54)
+            var zoneA = root.traySectionZoneRect(traySlotA)
+            verify(zoneA !== null)
+            compare(zoneA.x, 427)
+            compare(zoneA.width, 27)
+            compare(zoneA.height, 26)
+            // Other monitor does not open a drag pocket
+            compare(traySlotB.activeItem.sectionHost.implicitWidth, 0)
+            compare(root.traySectionZoneRect(traySlotB), null)
+
+            // Dragging the tray itself must NOT activate traySectionDragActive
+            root.barDragSource = traySlotA
+            compare(root.traySectionDragActive, false)
+            compare(traySlotA.activeItem.visible, false)
+            compare(traySlotA.width, 0)
+            compare(root.traySectionZoneRect(traySlotA), null)
+
+            // Ending drag cleanly hides the empty tray again
+            root.barDragSource = null
+            root.barDragWindow = null
+            compare(traySlotA.activeItem.visible, false)
+            compare(traySlotA.activeItem.sectionHost.implicitWidth, 0)
+
+            // Adding an entry to layout.tray later must work without latching off
+            root.trayEntries = [{{ id: "omarchy.audio" }}]
+            compare(traySlotA.activeItem.visible, true)
+            compare(traySlotA.activeItem.sectionHost.implicitWidth, 32)
+            compare(traySlotA.width, 59)
+        }}
+    }}
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "tst_empty_tray_drag.qml"
+            fixture.write_text(qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

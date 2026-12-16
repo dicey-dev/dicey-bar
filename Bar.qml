@@ -816,6 +816,10 @@ Item {
     return { screen: card.screen, x: card.x, y: card.y, width: card.width, height: card.height }
   }
 
+  // A widget is being dragged that could go into the tray section, so the
+  // tray's drawer opens (and appears even when the tray is empty) to show where.
+  readonly property bool traySectionDragActive: !!barDragSource && !barDragSource.hostsTraySection
+
   // An open panel from a widget in the tray section keeps the tray's drawer
   // open, so the panel's widget stays on screen under it.
   readonly property bool traySectionPopoutOpen: {
@@ -1209,6 +1213,23 @@ Item {
     }
   }
 
+  function traySectionZoneRect(traySlot) {
+    if (!traySlot || !traySlot.hostsTraySection || !traySlot.activeItem) return null
+    var item = traySlot.activeItem
+    if (!item.visible || traySlot.width <= 0 || traySlot.height <= 0) return null
+    try {
+      if ("sectionShown" in item) {
+        var shown = item.sectionShown
+        if (!shown || shown.width <= 0 || shown.height <= 0) return null
+        var pt = item.mapToItem(null, shown.x, shown.y)
+        return { x: pt.x, y: pt.y, width: shown.width, height: shown.height }
+      }
+      return zoneRectInScene(item.sectionHost)
+    } catch (e) {
+      return null
+    }
+  }
+
   function moduleDropAtScene(scenePoint, sourceSlot) {
     var sourceWindow = root.slotWindow(sourceSlot) || root.barDragWindow
     if (sourceWindow && sourceWindow.contentItem) {
@@ -1218,15 +1239,16 @@ Item {
         return null
     }
 
+    // The tray cannot go into its own drawer.
+    var intoTraySection = !sourceSlot || !sourceSlot.hostsTraySection
+    var traySlot = null
     var candidates = []
     for (var i = 0; i < moduleSlots.length; i++) {
       var slot = moduleSlots[i]
       if (!slot || slot === sourceSlot || !slot.visible || slot.width <= 0 || slot.height <= 0) continue
-      // The tray section sits inside the tray's drawer, which stays laid out
-      // (and so hit-testable) while it is folded shut. A drop there would be
-      // out of sight, and the tray itself would vanish into its own drawer.
-      if (slot.region === "tray") continue
       if (sourceWindow && !root.sameWindow(root.slotWindow(slot), sourceWindow)) continue
+      if (slot.region === "tray" && !intoTraySection) continue
+      if (intoTraySection && slot.hostsTraySection) traySlot = slot
 
       var slotPoint = { x: slot.x, y: slot.y }
       try {
@@ -1247,7 +1269,8 @@ Item {
     var zones = sourceWindow ? {
       begin: zoneRectInScene(sourceWindow.centerBeginZoneItem),
       center: zoneRectInScene(sourceWindow.centerBoxZoneItem),
-      end: zoneRectInScene(sourceWindow.centerEndZoneItem)
+      end: zoneRectInScene(sourceWindow.centerEndZoneItem),
+      tray: intoTraySection ? traySectionZoneRect(traySlot) : null
     } : null
 
     return BarModel.resolveDropTarget(candidates, zones, scenePoint, root.vertical)
@@ -2036,15 +2059,71 @@ Item {
   Component { id: emptyModuleComponent; Item { implicitWidth: 0; implicitHeight: 0; visible: false } }
 
   // The tray section's widgets, drawn inside the tray's drawer by the slot
-  // that holds the tray (ModuleSlot.hostsTraySection). Declared out here: a
-  // module list holds module slots, so one declared inside ModuleSlot would
-  // make the types a cycle.
+  // that holds the tray (ModuleSlot.hostsTraySection). During a widget drag,
+  // opens a visible drop pocket even when the tray section is empty so users
+  // can drag widgets into an empty tray without editing shell.json. Declared
+  // out here: a module list holds module slots, so one declared inside
+  // ModuleSlot would make the types a cycle.
   Component {
     id: traySectionComponent
-    ModuleList {
-      entries: root.layoutEntries("tray")
-      region: "tray"
-      inTraySection: true
+    Item {
+      id: traySectionRoot
+
+      property string fixedEdge: "center"
+      property var hostSlot: null
+      readonly property var hostWindow: hostSlot ? root.slotWindow(hostSlot) : null
+      readonly property bool dragActive: root.traySectionDragActive && root.sameWindow(root.barDragWindow, hostWindow)
+      readonly property real dragPocketExtent: Math.max(Style.bar.iconSlot, Style.space(24))
+      readonly property real contentWidth: traySectionList.width
+      readonly property real contentHeight: traySectionList.height
+      readonly property bool hasExtent: contentWidth > 0 || contentHeight > 0 || dragActive
+
+      implicitWidth: root.vertical
+        ? (hasExtent ? root.barSize : 0)
+        : (dragActive ? Math.max(contentWidth, dragPocketExtent) : contentWidth)
+      implicitHeight: root.vertical
+        ? (dragActive ? Math.max(contentHeight, dragPocketExtent) : contentHeight)
+        : (hasExtent ? root.barSize : 0)
+      width: implicitWidth
+      height: implicitHeight
+
+      Rectangle {
+        id: trayDropPocket
+        visible: traySectionRoot.dragActive
+        anchors.fill: parent
+        anchors.topMargin: root.vertical ? 0 : Style.space(2)
+        anchors.bottomMargin: root.vertical ? 0 : Style.space(2)
+        anchors.leftMargin: root.vertical ? Style.space(2) : 0
+        anchors.rightMargin: root.vertical ? Style.space(2) : 0
+        radius: Style.space(4)
+        color: root.barDragTargetRegion === "tray"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.07)
+        border.width: 1
+        border.color: root.barDragTargetRegion === "tray"
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
+          : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.22)
+
+        Text {
+          visible: root.vertical ? traySectionRoot.contentHeight <= 0 : traySectionRoot.contentWidth <= 0
+          anchors.centerIn: parent
+          text: "+"
+          textFormat: Text.PlainText
+          font.pixelSize: Style.font.caption
+          color: root.barDragTargetRegion === "tray"
+            ? Commons.Color.accent
+            : Qt.rgba(root.themeForeground.r, root.themeForeground.g, root.themeForeground.b, 0.5)
+        }
+      }
+
+      ModuleList {
+        id: traySectionList
+        entries: root.layoutEntries("tray")
+        region: "tray"
+        fixedEdge: traySectionRoot.fixedEdge
+        inTraySection: true
+        anchors.centerIn: parent
+      }
     }
   }
 
@@ -2855,6 +2934,13 @@ Item {
       property: "fixedEdge"
       when: !!traySectionLoader.item
       value: slot.hostsTraySection && "sectionEdge" in slot.activeItem ? slot.activeItem.sectionEdge : "center"
+    }
+
+    Binding {
+      target: traySectionLoader.item
+      property: "hostSlot"
+      when: !!traySectionLoader.item
+      value: slot
     }
 
     // Soft upward spotlight illuminating the clicked icon above its active rail.

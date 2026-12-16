@@ -156,6 +156,84 @@ TestCase {
         compare(centerHit.zone, "center")
     }
 
+    function test_resolve_drop_target_supports_empty_and_populated_tray_zone() {
+        var trayWidgetSlot = { region: "right", moduleName: "omarchy.tray" }
+        var audioSlot = { region: "right", moduleName: "omarchy.audio" }
+        var clockSlot = { region: "center", moduleName: "omarchy.clock" }
+        var candidates = [
+            { slot: clockSlot, region: "center", x: 450, y: 0, width: 100, height: 26 },
+            { slot: trayWidgetSlot, region: "right", x: 846, y: 0, width: 54, height: 26 },
+            { slot: audioSlot, region: "right", x: 900, y: 0, width: 28, height: 26 }
+        ]
+        var zones = {
+            begin: { x: 418, y: 0, width: 28, height: 26 },
+            center: { x: 450, y: 0, width: 100, height: 26 },
+            end: { x: 554, y: 0, width: 28, height: 26 },
+            tray: { x: 873, y: 0, width: 27, height: 26 }
+        }
+
+        // Inside empty tray drop pocket -> tray region
+        var trayHit = BarModel.resolveDropTarget(candidates, zones, { x: 885, y: 12 }, false)
+        compare(trayHit.slot, null)
+        compare(trayHit.region, "tray")
+        compare(trayHit.zone, "tray")
+        compare(trayHit.after, true)
+
+        // Outside tray drop pocket (over tray chevron / gap to its left) -> right region, not sucked into tray
+        var outsideLeft = BarModel.resolveDropTarget(candidates, zones, { x: 855, y: 12 }, false)
+        compare(outsideLeft.slot, trayWidgetSlot)
+        compare(outsideLeft.region, "right")
+        compare(outsideLeft.after, false)
+
+        // Populated tray: inside tray zone targets tray slots, outside tray zone cannot reach them
+        var trayChildA = { region: "tray", moduleName: "omarchy.weather" }
+        var trayChildB = { region: "tray", moduleName: "omarchy.tailscale" }
+        var populatedCandidates = candidates.concat([
+            { slot: trayChildA, region: "tray", x: 873, y: 0, width: 27, height: 26 },
+            { slot: trayChildB, region: "tray", x: 900, y: 0, width: 27, height: 26 }
+        ])
+        var populatedZones = {
+            begin: zones.begin,
+            center: zones.center,
+            end: zones.end,
+            tray: { x: 873, y: 0, width: 54, height: 26 }
+        }
+
+        var beforeA = BarModel.resolveDropTarget(populatedCandidates, populatedZones, { x: 878, y: 12 }, false)
+        compare(beforeA.slot, trayChildA)
+        compare(beforeA.region, "tray")
+        compare(beforeA.zone, "tray")
+        compare(beforeA.after, false)
+
+        var afterB = BarModel.resolveDropTarget(populatedCandidates, populatedZones, { x: 922, y: 12 }, false)
+        compare(afterB.slot, trayChildB)
+        compare(afterB.region, "tray")
+        compare(afterB.zone, "tray")
+        compare(afterB.after, true)
+
+        var outsidePopulated = BarModel.resolveDropTarget(populatedCandidates, populatedZones, { x: 800, y: 12 }, false)
+        compare(outsidePopulated.region, "right")
+        compare(outsidePopulated.slot, trayWidgetSlot)
+
+        // Tray nested inside center island still takes precedence over center zone
+        var nestedZones = {
+            center: { x: 450, y: 0, width: 120, height: 26 },
+            tray: { x: 540, y: 0, width: 27, height: 26 }
+        }
+        var nestedHit = BarModel.resolveDropTarget(candidates, nestedZones, { x: 550, y: 12 }, false)
+        compare(nestedHit.region, "tray")
+        compare(nestedHit.zone, "tray")
+
+        // Vertical tray drop pocket
+        var verticalZones = {
+            tray: { x: 0, y: 400, width: 28, height: 27 }
+        }
+        var verticalHit = BarModel.resolveDropTarget([], verticalZones, { x: 14, y: 412 }, true)
+        compare(verticalHit.slot, null)
+        compare(verticalHit.region, "tray")
+        compare(verticalHit.zone, "tray")
+    }
+
     function test_structural_change_in_a_new_section_is_not_a_settings_delta() {
         var current = { left: [], centerBegin: [], center: ["clock"], centerEnd: [], right: [], tray: [] }
         var next = { left: [], centerBegin: ["omarchy.indicators"], center: ["clock"], centerEnd: [], right: [], tray: [] }
