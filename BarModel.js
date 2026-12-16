@@ -289,12 +289,13 @@ function nearestDropTarget(candidates, point, vertical) {
   return best ? { slot: best.target.slot, after: best.target.after } : null
 }
 
-// Resolve a drop target across both visible widget slots and the center
-// island's explicit drop zones (`begin` -> centerBegin, `center` -> center,
-// `end` -> centerEnd). When the pointer sits inside one of those three zones,
-// it targets that section — either beside one of its existing widgets or into
-// the empty zone pocket itself — so users can drag widgets into or out of
-// empty hover trays without editing shell.json.
+// Resolve a drop target across visible widget slots, the tray drawer section
+// (`tray` -> tray), and the center island's explicit drop zones (`begin` ->
+// centerBegin, `center` -> center, `end` -> centerEnd). When the pointer sits
+// inside one of those zones, it targets that section — either beside one of
+// its existing widgets or into the empty zone pocket itself — so users can
+// drag widgets into or out of empty hover trays and an empty system tray
+// without editing shell.json.
 function resolveDropTarget(candidates, zones, point, vertical) {
   var rows = Array.isArray(candidates) ? candidates : []
   var axis = vertical ? Number(point && point.y) : Number(point && point.x)
@@ -308,9 +309,13 @@ function resolveDropTarget(candidates, zones, point, vertical) {
     return { start: start, end: start + size, rect: rect }
   }
 
+  function rowRegion(row) {
+    return row ? (row.region || (row.slot && row.slot.region) || "") : ""
+  }
+
   function inRegion(region) {
     return rows.filter(function(row) {
-      return row && (row.region || (row.slot && row.slot.region) || "") === region
+      return rowRegion(row) === region
     })
   }
 
@@ -323,10 +328,13 @@ function resolveDropTarget(candidates, zones, point, vertical) {
     return { slot: null, region: region, after: emptyAfter, zone: zoneName, rect: rect }
   }
 
+  var tray = zones ? bounds(zones.tray) : null
   var begin = zones ? bounds(zones.begin) : null
   var center = zones ? bounds(zones.center) : null
   var end = zones ? bounds(zones.end) : null
 
+  if (tray && axis >= tray.start && axis <= tray.end)
+    return pickZone("tray", "tray", tray.rect, true)
   if (begin && axis >= begin.start && axis <= begin.end)
     return pickZone("begin", "centerBegin", begin.rect, true)
   if (center && axis >= center.start && axis <= center.end)
@@ -334,7 +342,8 @@ function resolveDropTarget(candidates, zones, point, vertical) {
   if (end && axis >= end.start && axis <= end.end)
     return pickZone("end", "centerEnd", end.rect, false)
 
-  var best = nearestDropEdge(rows, axis, vertical)
+  var onBar = rows.filter(function(row) { return rowRegion(row) !== "tray" })
+  var best = nearestDropEdge(onBar, axis, vertical)
 
   function considerZoneEdge(zoneName, region, zoneBounds, edgePos, emptyAfter) {
     if (!zoneBounds) return
