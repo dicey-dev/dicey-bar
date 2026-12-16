@@ -75,6 +75,15 @@ widget plugins rather than from Dicey Bar itself.
   separate resolution and refresh rate dropdowns, scale, adaptive sync, HDR,
   brightness, night light, text size, and per-monitor automatic restore. See
   [Displays panel](#displays-panel).
+- **Notification island.** Expands the center (clock) pill Apple Dynamic
+  Island-style when a notification arrives, with themed borders, stacking,
+  hover hold, and click-to-activate. Disable Omarchy's default toasts with
+  `omarchy plugin disable omarchy.notifications` to hand off to Dicey Bar's
+  temporary built-in headless notification server (keeps DND, hotkeys, and
+  notification history working; re-enable with
+  `omarchy plugin enable omarchy.notifications`). Set
+  `"notificationIsland": false` in `shell.json`'s `bar` section to turn the
+  island off.
 - **Plain-text rendering.** Window titles, tray tooltips and command output are
   always drawn as plain text, never as rich text or markup.
 

@@ -60,6 +60,57 @@ third-party bar only sees a read-only snapshot of the widget registry.
   monitors, and shows the identify and keep/revert overlays.
 - `DisplaysWidget.qml` is the panel.
 
+## Notification island
+
+When a desktop notification arrives, the center island grows into a themed pill
+showing the app icon and sender, the summary and a one-line body, then shrinks
+back to the clock. It opens on the focused monitor's bar, stays about 5.5
+seconds (4 for low urgency, 8 for critical), and stays open while hovered.
+
+- **Border and stacking.** The pill uses the theme's notification border
+  (`[notifications] border`, or the theme's urgent color for critical
+  notifications). Arrivals while the island is open stack: the newest drops in
+  on top, up to two earlier ones peek out behind it, and `+N more` counts
+  additional arrivals.
+- **Click actions.** Left click activates the notification's default action (or
+  focuses its app/window). Right or middle click closes the island (and
+  dismisses the live notification when Dicey Bar's built-in server is active).
+- **Disable the island:** set `"notificationIsland": false` in the `bar`
+  section of `~/.config/omarchy/shell.json`.
+
+### Replacing Omarchy's default toasts (temporary built-in `NotificationServer`)
+
+Omarchy does not yet provide a setting or plugin API to suppress its own
+top-right toasts while keeping `omarchy.notifications` running. To avoid double
+pop-ups today, `notifications/` ships a temporary headless `NotificationServer`
+adapted from `omarchy.notifications` (same `~/.local/state/omarchy/notifications/`
+format and `notifications` `ShellIpc` target, no `PanelWindow` toast deck).
+
+- **Default (host enabled):** While `omarchy.notifications` is enabled, Dicey
+  Bar does **not** start its own `NotificationServer`. The island reads
+  `live.json` read-only alongside Omarchy's toasts.
+- **Single pop-ups (host disabled):** Disable Omarchy's built-in notification
+  plugin:
+
+  ```bash
+  omarchy plugin disable omarchy.notifications
+  ```
+
+  Dicey Bar detects `omarchy.notifications` in `shell.json`'s `disabledPlugins`
+  and activates its temporary headless server automatically: no duplicate toasts,
+  instant delivery (including transient notifications), direct keyed activation
+  and dismissal, and full `history.json` / DND / shortcut compatibility (including
+  independent plugins such as `dicey-home`).
+- **Restore Omarchy's default toasts at any time:**
+
+  ```bash
+  omarchy plugin enable omarchy.notifications
+  ```
+
+  Dicey Bar immediately tears down its temporary `NotificationServer` before
+  the host resumes. This temporary server will be removed once Omarchy adds a
+  supported way to hide default toasts.
+
 ## Activation
 
 ```bash

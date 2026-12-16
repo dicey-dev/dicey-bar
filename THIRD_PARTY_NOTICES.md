@@ -5,10 +5,13 @@ This does not replace the following upstream notice.
 
 ## Omarchy — MIT
 
-`Bar.qml`, `BarModel.js`, and components under `widgets/` and `indicators/`
-include or adapt Omarchy bar/plugin source. Preserve this notice when
-redistributing those portions. Local modifications include the island layout
-and monitor-scale-safe surface remapping.
+`Bar.qml`, `BarModel.js`, and components under `widgets/`, `indicators/`, and
+`notifications/` include or adapt Omarchy bar/plugin source (including
+`shell/plugins/notifications/`, whose engine originated in Omapager, MIT,
+Copyright (c) 2026 Neil Jagdish Patel, https://github.com/omacom/omapager).
+Preserve this notice when redistributing those portions. Local modifications
+include the island layout, monitor-scale-safe surface remapping, and the
+temporary headless notification service.
 
 - Upstream: https://github.com/omacom/omarchy
 - Runtime/source reference: Omarchy 4.0.6; upstream `quattro` reference inspected

@@ -10,7 +10,9 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "BarModel.js" as BarModel
+import "NotificationIslandModel.js" as IslandModel
 import "displays" as Displays
+import "notifications" as Notifications
 import "widgets" as Widgets
 
 Item {
@@ -1981,6 +1983,18 @@ Item {
           visible: entries.length > 0 || dragTrayActive
           anchors.centerIn: parent
           z: 1
+          opacity: notificationIsland.open ? 0 : 1
+          Behavior on opacity {
+            NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+          }
+        }
+
+        NotificationIsland {
+          id: notificationIsland
+          bar: root
+          anchorItem: centerIsland
+          screen: barWindow.screen
+          screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
         }
 
         Rectangle {
@@ -2134,6 +2148,172 @@ Item {
   readonly property var displayService: displayServiceItem
   Displays.DisplayService { id: displayServiceItem; bar: root }
   Component { id: displaysWidgetComponent; Displays.DisplaysWidget { } }
+
+  // Notification island: expands the center pill when a notification arrives.
+  // When the user disables `omarchy.notifications`, our temporary headless
+  // NotificationDaemon takes over org.freedesktop.Notifications so no host
+  // toast duplicates the island. Otherwise the island reads Omarchy's
+  // live.json snapshot read-only without starting a second server.
+  // `bar.notificationIsland: false` in shell.json turns the island off.
+  readonly property bool islandEnabled: !(Util.isPlainObject(barConfig) && barConfig.notificationIsland === false)
+  readonly property var notificationService: notificationServiceItem.serverActive
+    ? notificationServiceItem
+    : (root.shell ? root.shell.firstPartyServiceFor("omarchy.notifications") : null)
+  property var islandItem: null
+  // Newest first; islandItem is its head. islandArrivals counts every
+  // notification since the island opened, including any past the stack.
+  property var islandStack: []
+  property int islandArrivals: 0
+  property string islandScreen: ""
+  property int islandSerial: 0
+  property var islandSeen: null
+  property string islandActivateKey: ""
+  property int islandHostCount: -1
+  property var islandHovered: []
+
+  Notifications.NotificationService {
+    id: notificationServiceItem
+    bar: root
+    onArrived: function(entry) { root.onLocalNotificationArrived(entry) }
+    onClosed: function(key) { root.onLocalNotificationClosed(key) }
+    onServerActiveChanged: {
+      // Switching feed source resets snapshot tracking so stale rows are not
+      // treated as new arrivals.
+      root.islandSeen = null
+      root.islandActivateKey = ""
+    }
+  }
+
+  onIslandEnabledChanged: {
+    islandSeen = null
+    islandActivateKey = ""
+    if (!islandEnabled) closeIsland()
+  }
+
+  function onLocalNotificationArrived(entry) {
+    if (!islandEnabled) return
+    var parsed = IslandModel.row(entry)
+    if (!parsed) return
+    openIsland([parsed])
+  }
+
+  function onLocalNotificationClosed(key) {
+    if (!islandItem || !key) return
+    var nextStack = (islandStack || []).filter(function(entry) { return entry && entry.key !== key })
+    if (nextStack.length === (islandStack || []).length && islandItem.key !== key) return
+    if (nextStack.length === 0) {
+      closeIsland()
+      return
+    }
+    islandStack = nextStack
+    if (islandItem.key === key) {
+      islandItem = nextStack[0]
+      islandSerial++
+    }
+  }
+
+  // `text` is null when the snapshot could not be read: keep what was seen,
+  // so the next good read does not treat recent rows as new again.
+  function readNotificationSnapshot(text) {
+    var activate = islandActivateKey
+    var hostCount = islandHostCount
+    islandActivateKey = ""
+    islandHostCount = -1
+    if (text === null || notificationServiceItem.serverActive) return
+    var rows = IslandModel.parseLive(text)
+    // invokeLast targets whichever toast is newest on screen when it runs.
+    // The snapshot omits transient toasts and still lists held or leaving
+    // ones, so ask only when it agrees with the host's own toast count and
+    // its newest row is the island's; otherwise the click just closes.
+    if (IslandModel.mayActivate(rows, activate, hostCount))
+      Util.execArgv(["omarchy-shell", "notifications", "invokeLast"])
+    var result = IslandModel.arrivals(islandSeen, rows, Date.now() / 1000)
+    islandSeen = result.seen
+    if (result.show) openIsland(result.fresh)
+  }
+
+  // `fresh` is oldest first; the newest goes on top of the open stack.
+  function openIsland(fresh) {
+    var item = fresh[fresh.length - 1]
+    if (!islandItem) {
+      var screenName = focusedScreenName()
+      if (!screenName && Quickshell.screens.length) screenName = String(Quickshell.screens[0].name || "")
+      islandScreen = screenName
+      islandStack = []
+      islandArrivals = 0
+    }
+    islandStack = IslandModel.stacked(islandStack, fresh)
+    islandArrivals += fresh.length
+    islandItem = item
+    islandSerial++
+    islandHold.interval = IslandModel.holdMs(item.urgency)
+    islandHold.restart()
+  }
+
+  function closeIsland() {
+    islandHold.stop()
+    islandItem = null
+    islandStack = []
+    islandArrivals = 0
+  }
+
+  function dismissIsland(key) {
+    closeIsland()
+    if (key && notificationServiceItem.serverActive)
+      notificationServiceItem.dismiss(key)
+  }
+
+  function activateIsland(key) {
+    closeIsland()
+    if (!key) return
+    if (notificationServiceItem.serverActive) {
+      notificationServiceItem.activate(key)
+      return
+    }
+    if (islandCount.running) return
+    islandActivateKey = key
+    islandHostCount = -1
+    islandCount.running = true
+  }
+
+  Process {
+    id: islandCount
+    command: ["omarchy-shell", "notifications", "count"]
+    stdout: StdioCollector { id: islandCountOutput }
+    onExited: function(code) {
+      var out = String(islandCountOutput.text || "").trim()
+      root.islandHostCount = code === 0 && /^[0-9]{1,4}$/.test(out) ? Number(out) : -1
+      notificationSnapshot.reload()
+    }
+  }
+
+  function setIslandHovered(window, hovered) {
+    var next = islandHovered.filter(function(other) { return other !== window })
+    if (hovered) next.push(window)
+    islandHovered = next
+    notificationServiceItem.setPaused(next.length > 0)
+    // Leaving the pill gives a short grace before it closes.
+    if (!hovered && next.length === 0 && islandItem && !islandHold.running) {
+      islandHold.interval = 1500
+      islandHold.restart()
+    }
+  }
+
+  Timer {
+    id: islandHold
+    onTriggered: if (root.islandHovered.length === 0) root.closeIsland()
+  }
+
+  FileView {
+    id: notificationSnapshot
+    path: root.islandEnabled && !notificationServiceItem.serverActive
+      ? root.stateHome + "/omarchy/notifications/live.json" : ""
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.readNotificationSnapshot(text())
+    onLoadFailed: root.readNotificationSnapshot(null)
+  }
 
   // Workspaces: Dicey Bar's own switcher takes over `omarchy.workspaces`.
   Component { id: workspacesWidgetComponent; Widgets.Workspaces { } }
