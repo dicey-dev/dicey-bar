@@ -127,6 +127,68 @@ class DevelopmentTest(unittest.TestCase):
             self.assertFalse((Path(env["XDG_CONFIG_HOME"]) / "omarchy/plugins" / (PLUGIN_ID + ".dev")).exists())
             self.assertFalse((Path(env["XDG_STATE_HOME"]) / "omarchy/development" / (PLUGIN_ID + ".json")).exists())
 
+    def test_start_disables_and_restores_host_notifications_when_enabled(self):
+        rows = [
+            {"id": PLUGIN_ID, "kinds": ["bar"], "enabled": True},
+            {"id": "omarchy.notifications", "kinds": ["service"], "enabled": True},
+        ]
+        active = [{"id": PLUGIN_ID + ".dev", "kinds": ["bar"], "enabled": True}]
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
+            with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
+                 patch.object(dev, "listed", side_effect=[rows, active]), \
+                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
+                dev.main()
+            calls = [call.args for call in command.call_args_list]
+            self.assertIn(("omarchy", "plugin", "disable", "omarchy.notifications"), calls)
+            self.assertIn(("omarchy", "plugin", "enable", "omarchy.notifications"), calls)
+            self.assertLess(
+                calls.index(("omarchy", "plugin", "disable", "omarchy.notifications")),
+                calls.index(("omarchy", "plugin", "enable", PLUGIN_ID + ".dev")),
+            )
+            self.assertGreater(
+                calls.index(("omarchy", "plugin", "enable", "omarchy.notifications")),
+                calls.index(("omarchy", "plugin", "enable", PLUGIN_ID)),
+            )
+
+    def test_start_leaves_already_disabled_host_notifications_disabled(self):
+        rows = [
+            {"id": PLUGIN_ID, "kinds": ["bar"], "enabled": True},
+            {"id": "omarchy.notifications", "kinds": ["service"], "enabled": False},
+        ]
+        active = [{"id": PLUGIN_ID + ".dev", "kinds": ["bar"], "enabled": True}]
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
+            with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
+                 patch.object(dev, "listed", side_effect=[rows, active]), \
+                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
+                dev.main()
+            calls = [call.args for call in command.call_args_list]
+            self.assertNotIn(("omarchy", "plugin", "disable", "omarchy.notifications"), calls)
+            self.assertNotIn(("omarchy", "plugin", "enable", "omarchy.notifications"), calls)
+
+    def test_start_leaves_host_notifications_enabled_when_island_disabled_in_shell_json(self):
+        rows = [
+            {"id": PLUGIN_ID, "kinds": ["bar"], "enabled": True},
+            {"id": "omarchy.notifications", "kinds": ["service"], "enabled": True},
+        ]
+        active = [{"id": PLUGIN_ID + ".dev", "kinds": ["bar"], "enabled": True}]
+        with tempfile.TemporaryDirectory() as directory:
+            cfg_dir = Path(directory) / "config/omarchy"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "shell.json").write_text(json.dumps({"bar": {"id": PLUGIN_ID, "notificationIsland": False}}))
+            env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
+            with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
+                 patch.object(dev, "listed", side_effect=[rows, active]), \
+                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
+                dev.main()
+            calls = [call.args for call in command.call_args_list]
+            self.assertNotIn(("omarchy", "plugin", "disable", "omarchy.notifications"), calls)
+            self.assertNotIn(("omarchy", "plugin", "enable", "omarchy.notifications"), calls)
+
     def test_rescan_until_waits_for_watcher_and_falls_back_once(self):
         rows = [[], [], [{"id": "x.dev", "kinds": ["bar"], "enabled": False}]]
         ticks = iter([0.0, 0.2, 2.0, 2.5, 3.0])

@@ -338,6 +338,8 @@ def restore(journal, plugins, plugin_id, staging_parent=None, omarchy_config=Non
     if target.exists():
         _remove_quietly(target, plugins, staging_parent)
     rescan_until(dev_id, False)
+    if session.get("host_notifications_was_enabled"):
+        command("omarchy", "plugin", "enable", "omarchy.notifications")
     # Only after the dev bar is gone, so a failed restore keeps its backup for a retry.
     notice = None
     if (KIND == "bar" and "bar_snapshot" in session and omarchy_config is not None
@@ -465,15 +467,25 @@ def main():
         target = plugins / (plugin_id + ".dev")
         if target.exists() or target.is_symlink():
             parser.exit(1, f"Development folder already exists; inspect it before continuing: {target}\n")
-        previous = [row["id"] for row in listed() if kind in row["kinds"] and row["enabled"]]
+        installed = listed()
+        previous = [row["id"] for row in installed if kind in row["kinds"] and row["enabled"]]
         if len(previous) != 1:
             parser.exit(1, f"Expected one enabled {kind}; found {previous}. No activation changed.\n")
         files = snapshot(ROOT)
         seed_dev_state(state_base)
         record = {"previous": previous[0]}
+        disable_host_notifications = False
         if kind == "bar":
             # Read-only: shell.json is never written, only compared on restore.
             record["bar_snapshot"] = backup_shell_bar(omarchy_config, state_fd, plugin_id)
+            current_bar = read_shell_bar(omarchy_config)
+            island_disabled = (current_bar.get("status") == "present"
+                               and isinstance(current_bar.get("bar"), dict)
+                               and current_bar["bar"].get("notificationIsland") is False)
+            host_notifs_enabled = any(row["id"] == "omarchy.notifications" and row["enabled"] for row in installed)
+            if host_notifs_enabled and not island_disabled:
+                record["host_notifications_was_enabled"] = True
+                disable_host_notifications = True
         journal.write_text(json.dumps(record) + "\n")
         signal.signal(signal.SIGTERM, interrupted)
         signal.signal(signal.SIGINT, interrupted)
@@ -482,6 +494,8 @@ def main():
             rescan_until(plugin_id + ".dev", True)
             if kind == "menu":
                 command("omarchy", "plugin", "disable", previous[0])
+            if disable_host_notifications:
+                command("omarchy", "plugin", "disable", "omarchy.notifications")
             command("omarchy", "plugin", "enable", plugin_id + ".dev")
             if kind == "bar":
                 # Omarchy's initial PluginBarWidgetRegistryApi.createObject()

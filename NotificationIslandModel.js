@@ -84,17 +84,33 @@ function parseLive(text) {
 // disabledPlugins. Failing closed prevents a second NotificationServer from
 // colliding with the host daemon when shell.json is absent or malformed.
 function hostNotificationsDisabled(shellJsonText) {
-  var raw = typeof shellJsonText === "string" ? shellJsonText : ""
-  if (!raw.trim() || raw.length > MAX_CONFIG_CHARS) return false
-  var config
-  try { config = JSON.parse(raw) } catch (e) { return false }
-  if (!config || typeof config !== "object" || Array.isArray(config)) return false
+  var config = parseShellConfig(shellJsonText)
+  if (!config) return false
   var disabled = config.disabledPlugins
   if (!Array.isArray(disabled)) return false
   for (var i = 0; i < disabled.length; i++) {
     if (String(disabled[i] || "") === "omarchy.notifications") return true
   }
   return false
+}
+
+function parseShellConfig(shellJsonText) {
+  var raw = typeof shellJsonText === "string" ? shellJsonText : ""
+  if (!raw.trim() || raw.length > MAX_CONFIG_CHARS) return null
+  var config
+  try { config = JSON.parse(raw) } catch (e) { return null }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return null
+  return config
+}
+
+// True when shell.json selects `pluginId` as the active bar (bar.id).
+function barSelected(shellJsonText, pluginId) {
+  var id = String(pluginId || "")
+  if (!id) return false
+  var config = parseShellConfig(shellJsonText)
+  if (!config || !config.bar || typeof config.bar !== "object" || Array.isArray(config.bar))
+    return false
+  return String(config.bar.id || "") === id
 }
 
 function revisionOf(item) {
