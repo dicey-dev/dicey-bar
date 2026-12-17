@@ -1995,6 +1995,7 @@ Item {
           anchorItem: centerIsland
           screen: barWindow.screen
           screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
+          screenHeight: barWindow.screen ? barWindow.screen.height : 0
         }
 
         Rectangle {
@@ -2160,10 +2161,10 @@ Item {
     ? notificationServiceItem
     : (root.shell ? root.shell.firstPartyServiceFor("omarchy.notifications") : null)
   property var islandItem: null
-  // Newest first; islandItem is its head. islandArrivals counts every
-  // notification since the island opened, including any past the stack.
+  // Newest first; islandItem is its head. Length is the exact count of unique
+  // active notifications in the open island (no lossy cap at 3).
   property var islandStack: []
-  property int islandArrivals: 0
+  property bool islandExpanded: false
   property string islandScreen: ""
   property int islandSerial: 0
   property var islandSeen: null
@@ -2177,10 +2178,10 @@ Item {
     onArrived: function(entry) { root.onLocalNotificationArrived(entry) }
     onClosed: function(key) { root.onLocalNotificationClosed(key) }
     onServerActiveChanged: {
-      // Switching feed source resets snapshot tracking so stale rows are not
-      // treated as new arrivals.
+      // Switching feed source resets snapshot tracking and drops stale keys.
       root.islandSeen = null
       root.islandActivateKey = ""
+      if (root.islandItem) root.closeIsland()
     }
   }
 
@@ -2188,6 +2189,23 @@ Item {
     islandSeen = null
     islandActivateKey = ""
     if (!islandEnabled) closeIsland()
+  }
+
+  function syncIslandPause() {
+    notificationServiceItem.setPaused(islandHovered.length > 0 || islandExpanded)
+  }
+
+  function setIslandExpanded(expanded) {
+    var next = !!expanded && islandItem !== null && (islandStack || []).length > 1
+    if (next === islandExpanded) return
+    islandExpanded = next
+    syncIslandPause()
+    if (next) {
+      islandHold.stop()
+    } else if (islandHovered.length === 0 && islandItem) {
+      islandHold.interval = 1500
+      islandHold.restart()
+    }
   }
 
   function onLocalNotificationArrived(entry) {
@@ -2199,17 +2217,22 @@ Item {
 
   function onLocalNotificationClosed(key) {
     if (!islandItem || !key) return
-    var nextStack = (islandStack || []).filter(function(entry) { return entry && entry.key !== key })
-    if (nextStack.length === (islandStack || []).length && islandItem.key !== key) return
-    if (nextStack.length === 0) {
+    var kept = IslandModel.removeKey(islandStack, key)
+    if (kept.length !== islandStack.length) updateIslandStack(kept)
+  }
+
+  // Both feeds can remove the lead card or reduce an expanded stack to one.
+  function updateIslandStack(rows) {
+    if (!rows.length) {
       closeIsland()
       return
     }
-    islandStack = nextStack
-    if (islandItem.key === key) {
-      islandItem = nextStack[0]
-      islandSerial++
-    }
+    var headChanged = !islandItem || rows[0].key !== islandItem.key
+      || IslandModel.revisionOf(rows[0]) !== IslandModel.revisionOf(islandItem)
+    islandStack = rows
+    islandItem = rows[0]
+    if (rows.length === 1) setIslandExpanded(false)
+    if (headChanged) islandSerial++
   }
 
   // `text` is null when the snapshot could not be read: keep what was seen,
@@ -2229,43 +2252,44 @@ Item {
       Util.execArgv(["omarchy-shell", "notifications", "invokeLast"])
     var result = IslandModel.arrivals(islandSeen, rows, Date.now() / 1000)
     islandSeen = result.seen
-    if (result.show) openIsland(result.fresh)
+    var kept = IslandModel.reconcileStack(islandStack, rows)
+    if (result.show) openIsland(result.fresh, kept)
+    else if (islandItem) updateIslandStack(kept)
   }
 
-  // `fresh` is oldest first; the newest goes on top of the open stack.
-  function openIsland(fresh) {
-    var item = fresh[fresh.length - 1]
+  // The newest fresh row leads, even when an existing key is replaced.
+  function openIsland(fresh, kept) {
     if (!islandItem) {
       var screenName = focusedScreenName()
       if (!screenName && Quickshell.screens.length) screenName = String(Quickshell.screens[0].name || "")
       islandScreen = screenName
-      islandStack = []
-      islandArrivals = 0
     }
-    islandStack = IslandModel.stacked(islandStack, fresh)
-    islandArrivals += fresh.length
-    islandItem = item
-    islandSerial++
-    islandHold.interval = IslandModel.holdMs(item.urgency)
-    islandHold.restart()
+    updateIslandStack(IslandModel.stacked(kept || islandStack, fresh))
+    if (!islandExpanded) {
+      islandHold.interval = IslandModel.holdMs(islandItem.urgency)
+      islandHold.restart()
+    }
   }
 
   function closeIsland() {
     islandHold.stop()
+    islandExpanded = false
     islandItem = null
     islandStack = []
-    islandArrivals = 0
+    syncIslandPause()
   }
 
-  function dismissIsland(key) {
-    closeIsland()
-    if (key && notificationServiceItem.serverActive)
-      notificationServiceItem.dismiss(key)
+  function dismissIsland(key, keepOpen) {
+    if (!key || !IslandModel.hasKey(islandStack, key)) return
+    if (!keepOpen) closeIsland()
+    // The local daemon emits closed(key). In snapshot mode hide only our card.
+    if (notificationServiceItem.serverActive) notificationServiceItem.dismiss(key)
+    else if (keepOpen) onLocalNotificationClosed(key)
   }
 
   function activateIsland(key) {
+    if (!key || !IslandModel.hasKey(islandStack, key)) return
     closeIsland()
-    if (!key) return
     if (notificationServiceItem.serverActive) {
       notificationServiceItem.activate(key)
       return
@@ -2291,9 +2315,9 @@ Item {
     var next = islandHovered.filter(function(other) { return other !== window })
     if (hovered) next.push(window)
     islandHovered = next
-    notificationServiceItem.setPaused(next.length > 0)
+    syncIslandPause()
     // Leaving the pill gives a short grace before it closes.
-    if (!hovered && next.length === 0 && islandItem && !islandHold.running) {
+    if (!hovered && next.length === 0 && !islandExpanded && islandItem && !islandHold.running) {
       islandHold.interval = 1500
       islandHold.restart()
     }
@@ -2301,7 +2325,7 @@ Item {
 
   Timer {
     id: islandHold
-    onTriggered: if (root.islandHovered.length === 0) root.closeIsland()
+    onTriggered: if (root.islandHovered.length === 0 && !root.islandExpanded) root.closeIsland()
   }
 
   FileView {
