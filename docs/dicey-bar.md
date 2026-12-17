@@ -62,19 +62,23 @@ third-party bar only sees a read-only snapshot of the widget registry.
 
 ## Notification island
 
-When a desktop notification arrives, the center island grows into a themed pill
-showing the app icon and sender, the summary and a one-line body, then shrinks
-back to the clock. It opens on the focused monitor's bar, stays about 5.5
-seconds (4 for low urgency, 8 for critical), and stays open while hovered.
+The clock on the focused monitor expands to show the sender, app icon,
+summary and message. Critical notifications use the theme's urgent border.
+Hover to keep the island open. Otherwise it returns to the clock after about
+5.5 seconds (4 for low urgency, 8 for critical).
 
-- **Border and stacking.** The pill uses the theme's notification border
-  (`[notifications] border`, or the theme's urgent color for critical
-  notifications). Arrivals while the island is open stack: the newest drops in
-  on top, up to two earlier ones peek out behind it, and `+N more` counts
-  additional arrivals.
-- **Click actions.** Left click activates the notification's default action (or
-  focuses its app/window). Right or middle click closes the island (and
-  dismisses the live notification when Dicey Bar's built-in server is active).
+- **Open a stack.** When several notifications arrive, the newest stays on
+  top. Click anywhere on the stack, including **Expand all**, to reveal the
+  others as separate cards. This first click opens the stack without launching
+  an app. Scroll to reach older cards if the stack is taller than the screen.
+  The stack stays open while you read. Choose **Collapse** or press **Esc**
+  to fold it back into the clock island.
+- **Width.** At the default scale a single notification is 620 px wide, a
+  stack is 640 px, and the expanded cards are 680 px. On smaller displays
+  they shrink to fit the screen.
+- **Act on a notification.** Click a single notification or a card in the
+  expanded stack to invoke its default action or focus its app. With Dicey
+  Bar's built-in server, right or middle click dismisses the notification.
 - **Disable the island:** set `"notificationIsland": false` in the `bar`
   section of `~/.config/omarchy/shell.json`.
 

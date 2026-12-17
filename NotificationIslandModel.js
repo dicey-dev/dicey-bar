@@ -9,15 +9,25 @@ var MAX_ROWS = 100
 var MAX_APP = 64
 var MAX_SOURCE = 128
 var MAX_SUMMARY = 160
-var MAX_BODY = 240
+var MAX_BODY = 320
 var KEY = /^[A-Za-z0-9_-]{1,120}$/
 var ICON_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 // A row this much older than its arrival is a restore or replay, not news.
 var MAX_AGE_SECONDS = 15
 var CRITICAL = 2
-// Notifications the island keeps while open: the one shown plus the cards
-// stacked behind it.
-var MAX_STACK = 3
+// Active notifications the island keeps while open (newest first) without
+// silently dropping older cards after a tiny cap.
+var MAX_STACK = MAX_ROWS
+// Physical cards shown peeking behind the lead card in compact stack mode.
+var MAX_PEEK = 2
+// Popup widths (scaled by Style and clamped to screen width).
+var SINGLE_WIDTH = 620
+var STACK_WIDTH = 640
+var EXPANDED_WIDTH = 680
+var SCREEN_MARGIN = 40
+var MAX_STAGGER_CARDS = 6
+var STAGGER_IN_MS = 45
+var STAGGER_OUT_MS = 30
 
 // Plain, single-line text: control and bidi-override characters go, runs of
 // whitespace collapse, and the result is bounded. Markup stays literal because
@@ -141,18 +151,117 @@ function arrivals(seen, rows, nowSeconds) {
 }
 
 // The open island's stack, newest first: fresh rows (oldest first) go on top
-// of what it already holds, each key once, at most MAX_STACK cards.
+// of what it already holds, each key once, up to MAX_STACK active rows.
 function stacked(stack, fresh) {
   var out = []
-  var keys = {}
+  var keys = Object.create(null)
   var incoming = (fresh || []).slice().reverse().concat(stack || [])
   for (var i = 0; i < incoming.length && out.length < MAX_STACK; i++) {
     var item = incoming[i]
-    if (!item || keys[item.key]) continue
+    if (!item || !item.key || keys[item.key]) continue
     keys[item.key] = true
     out.push(item)
   }
   return out
+}
+
+// Drop a closed/dismissed notification by key, preserving newest-first order.
+function removeKey(stack, key) {
+  return stack.filter(function(item) { return item.key !== key })
+}
+
+// Keep the open stack in display order, using the host's latest live rows.
+function reconcileStack(stack, rows) {
+  var byKey = Object.create(null)
+  for (var i = 0; i < rows.length; i++) byKey[rows[i].key] = rows[i]
+  return stack.map(function(item) { return byKey[item.key] }).filter(Boolean)
+}
+
+function activeCount(stack) {
+  return Array.isArray(stack) ? stack.length : 0
+}
+
+function moreCount(stack) {
+  return Math.max(0, activeCount(stack) - 1)
+}
+
+function hasKey(stack, key) {
+  if (!Array.isArray(stack) || !key) return false
+  for (var i = 0; i < stack.length; i++) {
+    if (stack[i] && stack[i].key === key) return true
+  }
+  return false
+}
+
+// Logical display mode for the island.
+function modeFor(open, count, expanded) {
+  if (!open || count <= 0) return "closed"
+  if (count === 1) return "single"
+  return expanded ? "open" : "stack"
+}
+
+// Responsive target width for single (620), compact stack (640), and expanded
+// waterfall (680), scaled by Style and clamped inside the monitor width.
+function targetWidth(mode, collapsedWidth, availableWidth, scale) {
+  var minW = Math.max(1, number(collapsedWidth, 1))
+  if (mode === "closed") return Math.round(minW)
+  var s = number(scale, 1)
+  if (s <= 0) s = 1
+  var base = SINGLE_WIDTH
+  if (mode === "open") base = EXPANDED_WIDTH
+  else if (mode === "stack") base = STACK_WIDTH
+  var desired = base * s
+  var avail = number(availableWidth, desired + SCREEN_MARGIN * s)
+  var maxW = Math.max(minW, avail - SCREEN_MARGIN * s)
+  return Math.round(Math.max(minW, Math.min(desired, maxW)))
+}
+
+// Tail cards behind the anchored newest card. On top bars they flow downward
+// newest-first (index 1..n-1). On bottom bars the newest card is anchored at
+// the bottom edge, so older cards stack upward above it (index n-1..1 top to
+// bottom, keeping index 1 directly above the anchored newest card).
+function tailForDisplay(stack, bottom) {
+  if (!Array.isArray(stack) || stack.length <= 1) return []
+  var tail = stack.slice(1)
+  return bottom ? tail.reverse() : tail
+}
+
+// Unique queued sender names for the compact stack affordance rail.
+function moreSendersLabel(stack, maxNames) {
+  if (!Array.isArray(stack) || stack.length <= 1) return ""
+  var limit = Math.max(1, Math.round(number(maxNames, 3)))
+  var seen = Object.create(null)
+  var names = []
+  for (var i = 1; i < stack.length && names.length < limit; i++) {
+    var label = senderLabel(stack[i])
+    if (!label || seen[label]) continue
+    seen[label] = true
+    names.push(label)
+  }
+  return names.join(" · ")
+}
+
+// Compact relative timestamp ("now", "2m", "1h", "1d").
+function ageLabel(ts, nowSeconds) {
+  var stamp = number(ts, 0)
+  var now = number(nowSeconds, 0)
+  if (stamp <= 0 || now <= 0) return ""
+  var diff = Math.max(0, Math.floor(now - stamp))
+  if (diff < 60) return "now"
+  if (diff < 3600) return Math.floor(diff / 60) + "m"
+  if (diff < 86400) return Math.floor(diff / 3600) + "h"
+  return Math.floor(diff / 86400) + "d"
+}
+
+// Stagger delay (ms) for cascading tail cards: outward in order from the
+// anchored card on expand, and reverse order (furthest first) on collapse.
+function staggerDelay(distFromAnchor, count, expanding) {
+  var total = Math.max(0, Math.round(number(count, 0)))
+  if (total <= 1) return 0
+  var cappedCount = Math.min(total, MAX_STAGGER_CARDS)
+  var idx = Math.max(0, Math.min(Math.round(number(distFromAnchor, 0)), cappedCount - 1))
+  if (expanding) return idx * STAGGER_IN_MS
+  return Math.max(0, cappedCount - 1 - idx) * STAGGER_OUT_MS
 }
 
 // The row the host's "latest toast" IPC would target, as far as the snapshot

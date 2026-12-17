@@ -1,7 +1,8 @@
-"""Run the notification island model and headless daemon helpers through Qt's JS engine."""
+"""Run the notification island model, Bar state machine, QML layout, and daemon helpers through Qt."""
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -9,11 +10,30 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "NotificationIslandModel.js"
 ISLAND = ROOT / "NotificationIsland.qml"
+CARD = ROOT / "NotificationIslandCard.qml"
+BAR = ROOT / "Bar.qml"
 SERVICE = ROOT / "notifications" / "NotificationService.qml"
 DAEMON = ROOT / "notifications" / "NotificationDaemon.qml"
 DND = ROOT / "indicators" / "Dnd.qml"
 DELIVERY = ROOT / "notifications" / "Delivery.js"
 STORE = ROOT / "notifications" / "Store.js"
+
+
+def extract_qml_function(source: str, signature: str) -> str:
+    """Extract a complete top-level QML function block by its signature."""
+    start = source.index(signature)
+    brace = source.index("{", start)
+    depth = 0
+    for idx in range(brace, len(source)):
+        ch = source[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : idx + 1]
+    raise AssertionError(f"Unbalanced braces while extracting {signature}")
+
 
 FIXTURE = r"""
 import QtQuick
@@ -104,21 +124,94 @@ TestCase {
         compare(IslandModel.arrivals(updated.seen, rows2, 102).show, null)
     }
 
-    function test_stack_puts_newest_on_top_and_is_bounded() {
+    function test_stack_retains_cards_past_three_dedupes_and_bounds_at_max() {
         function keys(stack) { return stack.map(function(r) { return r.key }) }
-        var rows = IslandModel.parseLive(JSON.stringify([entry("n1", 1), entry("n2", 2), entry("n3", 3),
-                                                         entry("n4", 4)]))
+        var rows = IslandModel.parseLive(JSON.stringify([
+            entry("n1", 1), entry("n2", 2), entry("n3", 3), entry("n4", 4), entry("n5", 5)
+        ]))
         var stack = IslandModel.stacked([], [rows[0]])
         compare(keys(stack), ["n1"])
-        stack = IslandModel.stacked(stack, [rows[1], rows[2]])
-        compare(keys(stack), ["n3", "n2", "n1"])
-        // Bounded: the oldest card drops off the bottom.
-        stack = IslandModel.stacked(stack, [rows[3]])
-        compare(keys(stack), ["n4", "n3", "n2"])
-        compare(stack.length, IslandModel.MAX_STACK)
-        // A key already in the stack is not shown twice.
-        compare(keys(IslandModel.stacked(stack, [rows[3]])), ["n4", "n3", "n2"])
+        stack = IslandModel.stacked(stack, [rows[1], rows[2], rows[3], rows[4]])
+        compare(keys(stack), ["n5", "n4", "n3", "n2", "n1"])
+        compare(IslandModel.activeCount(stack), 5)
+        compare(IslandModel.moreCount(stack), 4)
+        // Replacement moves key to top without duplicating or inflating count.
+        var replaced = IslandModel.row(entry("n2", 6, { summary: "Updated n2" }))
+        stack = IslandModel.stacked(stack, [replaced])
+        compare(keys(stack), ["n2", "n5", "n4", "n3", "n1"])
+        compare(stack[0].summary, "Updated n2")
+        compare(IslandModel.activeCount(stack), 5)
+        compare(IslandModel.moreCount(stack), 4)
+        // Removal drops only that key and keeps order.
+        stack = IslandModel.removeKey(stack, "n4")
+        compare(keys(stack), ["n2", "n5", "n3", "n1"])
+        compare(IslandModel.activeCount(stack), 4)
+        verify(IslandModel.hasKey(stack, "n3"))
+        verify(!IslandModel.hasKey(stack, "n4"))
         compare(IslandModel.stacked(null, null).length, 0)
+        // Still bounded at MAX_STACK (MAX_ROWS) for pathological floods.
+        var flood = []
+        for (var i = 0; i < IslandModel.MAX_STACK + 15; i++)
+            flood.push(IslandModel.row(entry("f" + i, i + 1)))
+        var bounded = IslandModel.stacked([], flood)
+        compare(bounded.length, IslandModel.MAX_STACK)
+        compare(bounded[0].key, "f" + (IslandModel.MAX_STACK + 14))
+    }
+
+    function test_reconcile_stack_drops_closed_rows_and_updates_kept() {
+        var r1 = IslandModel.row(entry("n1", 1, { summary: "One" }))
+        var r2 = IslandModel.row(entry("n2", 2, { summary: "Two" }))
+        var r3 = IslandModel.row(entry("n3", 3, { summary: "Three" }))
+        var stack = IslandModel.stacked([], [r1, r2, r3])
+        var live = [
+            IslandModel.row(entry("n1", 1, { summary: "One" })),
+            IslandModel.row(entry("n3", 4, { summary: "Three updated" }))
+        ]
+        var kept = IslandModel.reconcileStack(stack, live)
+        compare(kept.map(function(r) { return r.key }), ["n3", "n1"])
+        compare(kept[0].summary, "Three updated")
+        compare(IslandModel.reconcileStack(stack, []).length, 0)
+    }
+
+    function test_modes_widths_tail_order_senders_age_and_stagger() {
+        compare(IslandModel.modeFor(false, 3, false), "closed")
+        compare(IslandModel.modeFor(true, 0, false), "closed")
+        compare(IslandModel.modeFor(true, 1, false), "single")
+        compare(IslandModel.modeFor(true, 1, true), "single")
+        compare(IslandModel.modeFor(true, 4, false), "stack")
+        compare(IslandModel.modeFor(true, 4, true), "open")
+
+        // Popup widths on wide screen (scale 1.0): 620 / 640 / 680.
+        compare(IslandModel.targetWidth("single", 120, 1920, 1.0), 620)
+        compare(IslandModel.targetWidth("stack", 120, 1920, 1.0), 640)
+        compare(IslandModel.targetWidth("open", 120, 1920, 1.0), 680)
+        compare(IslandModel.targetWidth("closed", 120, 1920, 1.0), 120)
+        // Scales down to narrow monitor with margin, never smaller than clock.
+        compare(IslandModel.targetWidth("open", 120, 520, 1.0), 480)
+        compare(IslandModel.targetWidth("single", 180, 160, 1.0), 180)
+
+        var s = [
+            IslandModel.row(entry("n4", 100, { app: "Signal" })),
+            IslandModel.row(entry("n3", 90, { app: "Discord" })),
+            IslandModel.row(entry("n2", 80, { app: "Spotify" })),
+            IslandModel.row(entry("n1", 70, { app: "Calendar" }))
+        ]
+        compare(IslandModel.tailForDisplay(s, false).map(function(r) { return r.key }), ["n3", "n2", "n1"])
+        compare(IslandModel.tailForDisplay(s, true).map(function(r) { return r.key }), ["n1", "n2", "n3"])
+        compare(IslandModel.moreSendersLabel(s, 3), "Discord · Spotify · Calendar")
+
+        compare(IslandModel.ageLabel(1000, 1059), "now")
+        compare(IslandModel.ageLabel(1000, 1180), "3m")
+        compare(IslandModel.ageLabel(1000, 8200), "2h")
+        compare(IslandModel.ageLabel(0, 1000), "")
+
+        // Expand staggers outward (0 -> 1 -> 2), collapse reverses (2 -> 1 -> 0).
+        compare(IslandModel.staggerDelay(0, 3, true), 0)
+        compare(IslandModel.staggerDelay(1, 3, true), IslandModel.STAGGER_IN_MS)
+        compare(IslandModel.staggerDelay(2, 3, true), 2 * IslandModel.STAGGER_IN_MS)
+        compare(IslandModel.staggerDelay(2, 3, false), 0)
+        compare(IslandModel.staggerDelay(1, 3, false), IslandModel.STAGGER_OUT_MS)
+        compare(IslandModel.staggerDelay(0, 3, false), 2 * IslandModel.STAGGER_OUT_MS)
     }
 
     function test_old_rows_are_not_news() {
@@ -150,8 +243,6 @@ TestCase {
     function test_activation_needs_newest_row_and_matching_host_count() {
         var rows = IslandModel.parseLive(JSON.stringify([entry("n1", 1), entry("n2", 2)]))
         verify(IslandModel.mayActivate(rows, "n2", 2))
-        // A newer row, or a toast the snapshot does not hold (transient), or a
-        // held/leaving row the host does not count: the click only closes.
         verify(!IslandModel.mayActivate(rows, "n1", 2))
         verify(!IslandModel.mayActivate(rows, "n2", 3))
         verify(!IslandModel.mayActivate(rows, "n2", 1))
@@ -179,6 +270,120 @@ TestCase {
 """
 
 
+def write_qml_stubs(base: Path) -> None:
+    """Create minimal offscreen stubs for Quickshell and qs.* modules."""
+    qs = base / "Quickshell"
+    qs.mkdir(parents=True)
+    (qs / "qmldir").write_text(
+        "module Quickshell\n"
+        "singleton Quickshell 1.0 QuickshellSingleton.qml\n"
+        "singleton ExclusionMode 1.0 ExclusionMode.qml\n"
+        "PanelWindow 1.0 PanelWindow.qml\n"
+        "Region 1.0 Region.qml\n"
+    )
+    (qs / "QuickshellSingleton.qml").write_text(
+        "pragma Singleton\nimport QtQuick\nQtObject { function iconPath(name, fb) { return '' } }\n"
+    )
+    (qs / "ExclusionMode.qml").write_text(
+        "pragma Singleton\nimport QtQuick\nQtObject { enum Mode { Ignore } }\n"
+    )
+    (qs / "Region.qml").write_text(
+        "import QtQuick\nQtObject { property var item: null; default property list<QtObject> regions }\n"
+    )
+    (qs / "PanelWindow.qml").write_text(
+        "import QtQuick\n"
+        "Item {\n"
+        "  component SurfaceFmt: QtObject { property bool opaque: false }\n"
+        "  component PanelEdges: QtObject { property bool top: false; property bool bottom: false }\n"
+        "  component PanelMargins: QtObject { property real top: 0; property real bottom: 0 }\n"
+        "  component LayerShellProps: QtObject { property string namespace: ''; property int layer: 0; property int keyboardFocus: 0 }\n"
+        "  property var screen: null\n"
+        "  property color color: 'transparent'\n"
+        "  property SurfaceFmt surfaceFormat: SurfaceFmt {}\n"
+        "  property int exclusionMode: 0\n"
+        "  property PanelEdges panelAnchors: PanelEdges {}\n"
+        "  property PanelMargins margins: PanelMargins {}\n"
+        "  property LayerShellProps layerShell: LayerShellProps {}\n"
+        "  property var mask: null\n"
+        "  width: implicitWidth\n"
+        "  height: implicitHeight\n"
+        "}\n"
+    )
+
+    wl = qs / "Wayland"
+    wl.mkdir(parents=True)
+    (wl / "qmldir").write_text(
+        "module Quickshell.Wayland\n"
+        "singleton WlrLayer 1.0 WlrLayer.qml\n"
+        "singleton WlrKeyboardFocus 1.0 WlrKeyboardFocus.qml\n"
+    )
+    (wl / "WlrLayer.qml").write_text(
+        "pragma Singleton\nimport QtQuick\nQtObject { enum Layer { Background, Bottom, Top, Overlay } }\n"
+    )
+    (wl / "WlrKeyboardFocus.qml").write_text(
+        "pragma Singleton\nimport QtQuick\n"
+        "QtObject { enum Focus { None, Exclusive, OnDemand } }\n"
+    )
+
+    commons = base / "qs" / "Commons"
+    commons.mkdir(parents=True)
+    (commons / "qmldir").write_text(
+        "module qs.Commons\n"
+        "singleton Style 1.0 Style.qml\n"
+        "singleton Color 1.0 Color.qml\n"
+        "singleton Border 1.0 Border.qml\n"
+    )
+    (commons / "Style.qml").write_text(
+        "pragma Singleton\nimport QtQuick\n"
+        "QtObject {\n"
+        "  property real effectiveSpacingScale: 1.0\n"
+        "  property bool reduceMotion: true\n"
+        "  function space(px) { return Math.max(1, Math.round(px * effectiveSpacingScale)) }\n"
+        "  function duration(ms) { return reduceMotion ? 0 : ms }\n"
+        "  readonly property var easeOut: [0.23, 1.0, 0.32, 1.0, 1.0, 1.0]\n"
+        "  readonly property QtObject font: QtObject {\n"
+        "    readonly property int caption: 10\n"
+        "    readonly property int bodySmall: 11\n"
+        "    readonly property int body: 12\n"
+        "    readonly property int subtitle: 13\n"
+        "    readonly property int title: 14\n"
+        "  }\n"
+        "}\n"
+    )
+    (commons / "Color.qml").write_text(
+        "pragma Singleton\nimport QtQuick\n"
+        "QtObject {\n"
+        "  property color foreground: '#c0caf5'\n"
+        "  property color background: '#1a1b26'\n"
+        "  property color accent: '#7aa2f7'\n"
+        "  property color urgent: '#f7768e'\n"
+        "  readonly property QtObject notifications: QtObject { property color border: '#7aa2f7' }\n"
+        "}\n"
+    )
+    (commons / "Border.qml").write_text(
+        "pragma Singleton\nimport QtQuick\n"
+        "QtObject {\n"
+        "  function flat(c, w) { return { color: c, width: w } }\n"
+        "  function surfaceSpec(s, k, c, w) { return { color: c, width: w } }\n"
+        "  function none() { return { color: 'transparent', width: 0 } }\n"
+        "}\n"
+    )
+
+    ui = base / "qs" / "Ui"
+    ui.mkdir(parents=True)
+    (ui / "qmldir").write_text(
+        "module qs.Ui\n"
+        "BorderSurface 1.0 BorderSurface.qml\n"
+        "WheelScroll 1.0 WheelScroll.qml\n"
+    )
+    (ui / "BorderSurface.qml").write_text(
+        "import QtQuick\nRectangle { property var borderSpec: null }\n"
+    )
+    (ui / "WheelScroll.qml").write_text(
+        "import QtQuick\nItem { property var flickable: null; property real stepHeight: 28 }\n"
+    )
+
+
 class NotificationIslandTest(unittest.TestCase):
     def test_model(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -196,12 +401,451 @@ class NotificationIslandTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_bar_island_state_machine(self):
+        bar_src = BAR.read_text()
+        fns = "\n\n".join(
+            extract_qml_function(bar_src, sig)
+            for sig in (
+                "function syncIslandPause()",
+                "function setIslandExpanded(expanded)",
+                "function onLocalNotificationArrived(entry)",
+                "function onLocalNotificationClosed(key)",
+                "function readNotificationSnapshot(text)",
+                "function openIsland(fresh, kept)",
+                "function updateIslandStack(rows)",
+                "function closeIsland()",
+                "function dismissIsland(key, keepOpen)",
+                "function activateIsland(key)",
+                "function setIslandHovered(window, hovered)",
+            )
+        )
+        qml = f"""
+import QtQuick
+import QtTest
+import "{MODEL.as_uri()}" as IslandModel
+
+Item {{
+    id: root
+    property bool islandEnabled: true
+    property var islandItem: null
+    property var islandStack: []
+    property bool islandExpanded: false
+    property string islandScreen: ""
+    property int islandSerial: 0
+    property var islandSeen: null
+    property string islandActivateKey: ""
+    property int islandHostCount: -1
+    property var islandHovered: []
+    property var invokedArgs: []
+    property var dismissedKeys: []
+    property var activatedKeys: []
+    property bool pausedState: false
+
+    QtObject {{
+        id: notificationServiceItem
+        property bool serverActive: true
+        function setPaused(v) {{ root.pausedState = !!v }}
+        function dismiss(key) {{
+            root.dismissedKeys.push(key)
+            root.onLocalNotificationClosed(key)
+        }}
+        function activate(key) {{ root.activatedKeys.push(key) }}
+    }}
+
+    QtObject {{
+        id: islandHold
+        property int interval: 0
+        property bool running: false
+        function restart() {{ running = true }}
+        function stop() {{ running = false }}
+    }}
+
+    QtObject {{
+        id: islandCount
+        property bool running: false
+    }}
+
+    QtObject {{
+        id: utilMock
+        function execArgv(argv) {{ root.invokedArgs.push(argv) }}
+    }}
+
+    QtObject {{
+        id: qsMock
+        property var screens: [{{ name: "DP-1" }}]
+    }}
+
+    function focusedScreenName() {{ return "DP-1" }}
+
+    {fns.replace("Util.execArgv", "utilMock.execArgv").replace("Quickshell.screens", "qsMock.screens")}
+
+    TestCase {{
+        name: "BarIslandStateMachine"
+
+        function row(key, ts, summary) {{
+            return {{ key: key, app: "App", source: "", appIcon: "", summary: summary || ("S " + key), body: "Body", urgency: 1, ts: ts }}
+        }}
+
+        function test_active_stack_per_key_actions_and_pause_lifecycle() {{
+            notificationServiceItem.serverActive = true
+            // 5 notifications arrive: none are dropped past old cap of 3.
+            for (var i = 1; i <= 5; i++) root.onLocalNotificationArrived(row("k" + i, i))
+            compare(root.islandStack.length, 5)
+            compare(root.islandItem.key, "k5")
+
+            // Replacing an existing key updates content and keeps unique active count at 5.
+            root.onLocalNotificationArrived(row("k2", 10, "Updated k2"))
+            compare(root.islandStack.length, 5)
+            compare(root.islandItem.key, "k2")
+            compare(root.islandItem.summary, "Updated k2")
+
+            // Expanding pauses daemon and stops auto-dismiss timer.
+            root.setIslandExpanded(true)
+            verify(root.islandExpanded)
+            verify(root.pausedState)
+            verify(!islandHold.running)
+
+            // Unknown key is rejected by per-key safeguard.
+            root.dismissIsland("nope", true)
+            compare(root.dismissedKeys.length, 0)
+            root.activateIsland("nope")
+            compare(root.activatedKeys.length, 0)
+
+            // Per-card dismiss while expanded removes only that card and stays expanded.
+            root.dismissIsland("k3", true)
+            compare(root.dismissedKeys, ["k3"])
+            compare(root.islandStack.length, 4)
+            verify(root.islandExpanded)
+
+            // Dismissing down to 1 auto-collapses expanded state (never orphaned).
+            root.dismissIsland("k4", true)
+            root.dismissIsland("k1", true)
+            root.dismissIsland("k5", true)
+            compare(root.islandStack.length, 1)
+            compare(root.islandItem.key, "k2")
+            verify(!root.islandExpanded)
+            verify(!root.pausedState)
+            verify(islandHold.running)
+
+            // Single-card activate closes and activates exact key.
+            root.activateIsland("k2")
+            compare(root.activatedKeys, ["k2"])
+            compare(root.islandItem, null)
+            compare(root.islandStack.length, 0)
+            verify(!root.islandExpanded)
+        }}
+
+        function test_snapshot_reconciliation_and_fallback_safeguard() {{
+            notificationServiceItem.serverActive = false
+            root.closeIsland()
+            root.islandSeen = null
+            root.invokedArgs = []
+            var now = Date.now() / 1000
+            // First read seeds without opening.
+            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1)]))
+            compare(root.islandItem, null)
+
+            // Two fresh rows arrive.
+            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1), row("s2", now), row("s3", now)]))
+            compare(root.islandStack.length, 2)
+            compare(root.islandItem.key, "s3")
+            root.setIslandExpanded(true)
+            verify(root.islandExpanded)
+
+            // Host closes s3: stack drops to [s2] and auto-collapses expanded.
+            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1), row("s2", now)]))
+            compare(root.islandStack.length, 1)
+            compare(root.islandItem.key, "s2")
+            verify(!root.islandExpanded)
+
+            verify(islandHold.running)
+
+            // Same snapshot both removes the old stack and delivers a new single row.
+            root.readNotificationSnapshot(JSON.stringify([row("s2", now), row("s4", now)]))
+            root.setIslandExpanded(true)
+            root.readNotificationSnapshot(JSON.stringify([row("s5", now)]))
+            compare(root.islandStack.length, 1)
+            compare(root.islandItem.key, "s5")
+            verify(!root.islandExpanded)
+            verify(!root.pausedState)
+            verify(islandHold.running)
+
+            // Activating a non-newest key in snapshot mode does NOT invoke invokeLast.
+            root.islandActivateKey = "s1"
+            root.islandHostCount = 2
+            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1), row("s2", now)]))
+            compare(root.invokedArgs.length, 0)
+
+            // Host closes all rows: island closes cleanly (no orphaned open state).
+            root.readNotificationSnapshot(JSON.stringify([]))
+            compare(root.islandItem, null)
+            compare(root.islandStack.length, 0)
+        }}
+    }}
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "tst_bar_island.qml"
+            fixture.write_text(qml)
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_island_qml_waterfall_layout_focus_and_bottom_bar(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            stubs = tmp / "stubs"
+            write_qml_stubs(stubs)
+            shutil.copy2(MODEL, tmp / "NotificationIslandModel.js")
+            shutil.copy2(CARD, tmp / "NotificationIslandCard.qml")
+            # Adapt C++-attached WlrLayershell properties to PanelWindow.layerShell for offscreen testing.
+            island_test_src = (
+                ISLAND.read_text()
+                .replace("WlrLayershell.", "layerShell.")
+                .replace("\n  anchors.top: !bottomBar", "\n  panelAnchors.top: !bottomBar")
+                .replace("\n  anchors.bottom: bottomBar", "\n  panelAnchors.bottom: bottomBar")
+            )
+            (tmp / "NotificationIsland.qml").write_text(island_test_src)
+
+            fixture = tmp / "tst_island_ui.qml"
+            fixture.write_text(
+                r"""
+import QtQuick
+import QtTest
+import Quickshell.Wayland
+
+Item {
+    id: host
+    width: 1920
+    height: 1080
+
+    Rectangle {
+        id: barParent
+        width: 1920
+        height: 30
+        Rectangle {
+            id: anchorPill
+            width: 120
+            height: 24
+            radius: 6
+        }
+    }
+
+    QtObject {
+        id: mockBar
+        property bool islandEnabled: true
+        property bool barHidden: false
+        property bool vertical: false
+        property string position: "top"
+        property real barSize: 26
+        property real topIslandMargin: 5
+        property color background: "#1a1b26"
+        property color foreground: "#c0caf5"
+        property string fontFamily: "monospace"
+        property var islandItem: null
+        property var islandStack: []
+        property bool islandExpanded: false
+        property string islandScreen: "DP-1"
+        property int islandSerial: 0
+        property var activated: []
+        property var dismissed: []
+        property var hoveredWindows: []
+
+        function setIslandExpanded(v) {
+            islandExpanded = !!v && islandItem !== null && islandStack.length > 1
+        }
+        function setIslandHovered(win, h) {
+            hoveredWindows = hoveredWindows.filter(function(w) { return w !== win })
+            if (h) hoveredWindows.push(win)
+        }
+        function activateIsland(key) {
+            activated.push(key)
+            islandExpanded = false
+            islandItem = null
+            islandStack = []
+        }
+        function dismissIsland(key, keepOpen) {
+            dismissed.push({ key: key, keepOpen: !!keepOpen })
+            if (!keepOpen) {
+                islandExpanded = false
+                islandItem = null
+                islandStack = []
+                return
+            }
+            islandStack = islandStack.filter(function(e) { return e.key !== key })
+            if (islandStack.length === 0) { islandItem = null; islandExpanded = false }
+            else {
+                islandItem = islandStack[0]
+                if (islandStack.length <= 1) islandExpanded = false
+            }
+        }
+    }
+
+    NotificationIsland {
+        id: island
+        bar: mockBar
+        anchorItem: anchorPill
+        screenName: "DP-1"
+        screenHeight: 900
+    }
+
+    // Second screen instance to verify no cross-monitor state clobbering.
+    NotificationIsland {
+        id: otherScreenIsland
+        bar: mockBar
+        anchorItem: anchorPill
+        screenName: "HDMI-A-1"
+        screenHeight: 900
+    }
+
+    TestCase {
+        name: "NotificationIslandUI"
+        when: windowShown
+
+        function item(key, app, summary, body, urgency) {
+            return {
+                key: key, app: app, source: "", appIcon: "",
+                summary: summary, body: body, urgency: urgency || 1, ts: Date.now() / 1000
+            }
+        }
+
+        function test_single_stack_expand_escape_scroll_and_bottom_bar() {
+            // Closed: never grabs keyboard focus.
+            compare(island.mode, "closed")
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+
+            // Single notification: 620px popup width, no keyboard grab.
+            var n1 = item("k1", "Signal", "Maya Chen", "Meet me at the east gate?", 1)
+            mockBar.islandStack = [n1]
+            mockBar.islandItem = n1
+            mockBar.islandSerial++
+            wait(20)
+            verify(island.open)
+            compare(island.mode, "single")
+            compare(island.layoutWidth, 620)
+            compare(island.behind, 0)
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+
+            // Click safeguard: click before 400ms arm delay must not activate.
+            mouseClick(island, island.width / 2, 30, Qt.LeftButton)
+            compare(mockBar.activated.length, 0)
+
+            // After arm delay, single-mode left click activates k1.
+            wait(420)
+            mouseClick(island, island.width / 2, 30, Qt.LeftButton)
+            compare(mockBar.activated, ["k1"])
+            mockBar.activated = []
+
+            // Stack of 5 notifications: 640px width, 2 peeking cards, +4 more.
+            var stack5 = [
+                item("k5", "Calendar", "Launch briefing", "21:00-21:15 in Studio B with extra wrapping detail for readability.", 2),
+                item("k4", "Spotify", "Space Oddity", "David Bowie", 1),
+                item("k3", "Discord", "Launch window moved", "High winds delayed liftoff by 25 minutes.", 1),
+                item("k2", "GitHub", "PR approved", "Ready to merge", 1),
+                n1
+            ]
+            mockBar.islandStack = stack5
+            mockBar.islandItem = stack5[0]
+            mockBar.islandSerial++
+            wait(440)
+            compare(island.mode, "stack")
+            compare(island.layoutWidth, 640)
+            compare(island.stackCount, 5)
+            compare(island.moreCount, 4)
+            compare(island.behind, 2)
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+
+            // Left click anywhere on stacked popup expands rather than activating.
+            mouseClick(island, island.width / 2, 30, Qt.LeftButton)
+            wait(20)
+            compare(mockBar.activated.length, 0)
+            compare(island.mode, "open")
+            compare(island.layoutWidth, 680)
+            compare(island.tailCount, 4)
+            verify(island.waterfallVisible)
+            verify(island.layerShell.keyboardFocus !== WlrKeyboardFocus.None)
+            // Other screen must remain closed and non-interfering.
+            verify(!otherScreenIsland.open)
+            compare(otherScreenIsland.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+
+            // Focus settles to OnDemand after prime interval.
+            wait(100)
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.OnDemand)
+
+            // Right-clicking lead card while expanded dismisses only k5 and stays open.
+            wait(200)
+            mouseClick(island, island.width / 2, 30, Qt.RightButton)
+            wait(20)
+            compare(mockBar.dismissed.length, 1)
+            compare(mockBar.dismissed[0].key, "k5")
+            verify(mockBar.dismissed[0].keepOpen)
+            compare(island.stackCount, 4)
+            compare(island.mode, "open")
+
+            // Escape collapses back to compact stack and releases keyboard focus.
+            keyClick(Qt.Key_Escape)
+            wait(20)
+            compare(island.mode, "stack")
+            verify(!mockBar.islandExpanded)
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+
+            // Narrow screen scales Popup widths down cleanly.
+            barParent.width = 420
+            wait(10)
+            compare(island.layoutWidth, 380)
+            verify(island.compactLayout)
+            barParent.width = 1920
+            wait(10)
+
+            // Long stack (15 cards) on 600px screen is bounded and scrollable.
+            island.screenHeight = 600
+            var longStack = []
+            for (var i = 15; i >= 1; i--)
+                longStack.push(item("m" + i, "App" + i, "Summary " + i, "Body text for item " + i, 1))
+            mockBar.islandStack = longStack
+            mockBar.islandItem = longStack[0]
+            mockBar.islandSerial++
+            island.expandWaterfall()
+            wait(30)
+            compare(island.stackCount, 15)
+            verify(island.tailScrollable)
+            verify(island.implicitHeight <= 600)
+
+            // Bottom bar reverses tail display so 2nd-newest stays next to bottom anchor.
+            mockBar.position = "bottom"
+            wait(20)
+            compare(island.tailItems[island.tailItems.length - 1].key, "m14")
+            compare(island.tailItems[0].key, "m1")
+
+            // Hiding bar clears expanded and hover cleanly (no orphaned state).
+            mockBar.barHidden = true
+            wait(20)
+            verify(!island.open)
+            verify(!mockBar.islandExpanded)
+            compare(mockBar.hoveredWindows.length, 0)
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+        }
+    }
+}
+"""
+            )
+            result = subprocess.run(
+                ["/usr/lib/qt6/bin/qmltestrunner", "-import", str(stubs), "-input", str(fixture)],
+                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_every_island_text_is_plain(self):
-        source = ISLAND.read_text()
-        blocks = re.findall(r"\bText \{(.*?)\n\s*\}", source, re.S)
-        self.assertGreater(len(blocks), 0)
-        for block in blocks:
-            self.assertIn("textFormat: Text.PlainText", block)
+        for path in (ISLAND, CARD):
+            source = path.read_text()
+            blocks = re.findall(r"\bText \{(.*?)\n\s*\}", source, re.S)
+            self.assertGreater(len(blocks), 0, path.name)
+            for block in blocks:
+                self.assertIn("textFormat: Text.PlainText", block, path.name)
 
     def test_headless_daemon_has_no_toast_window_and_is_gated_on_disabled_host(self):
         daemon = DAEMON.read_text()

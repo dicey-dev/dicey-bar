@@ -30,6 +30,11 @@ other center widgets. The clock stays where it is:
 
 ![Center island expanded on hover, with indicators to the left of the clock and more widgets to the right](docs/screenshots/island-center-hover.png)
 
+Click a notification stack to unfold it. The newest card stays at the clock
+while the earlier notifications cascade out below it.
+
+![Four notifications expanded into separate cards with a Collapse button](docs/screenshots/notification-waterfall.png)
+
 Hover a workspace number to see where each app sits. The highlighted tile
 shows the last focused window. Slide or scroll across the numbers to compare
 workspaces while the preview stays open, then click the preview to switch.
@@ -76,8 +81,9 @@ widget plugins rather than from Dicey Bar itself.
   brightness, night light, text size, and per-monitor automatic restore. See
   [Displays panel](#displays-panel).
 - **Notification island.** Expands the center (clock) pill Apple Dynamic
-  Island-style when a notification arrives, with themed borders, stacking,
-  hover hold, and click-to-activate. Automatically disables Omarchy's default
+  Island-style when a notification arrives. Click a stack to unfold the
+  notifications into separate cards, then click the one you want. Hovering
+  keeps the island open. Automatically disables Omarchy's default
   toast plugin while active to hand off to Dicey Bar's temporary built-in
   headless notification server (keeping DND, hotkeys, and notification history
   working) and re-enables it when switched off or removed. Set
