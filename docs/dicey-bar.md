@@ -86,30 +86,23 @@ pop-ups today, `notifications/` ships a temporary headless `NotificationServer`
 adapted from `omarchy.notifications` (same `~/.local/state/omarchy/notifications/`
 format and `notifications` `ShellIpc` target, no `PanelWindow` toast deck).
 
-- **Default (host enabled):** While `omarchy.notifications` is enabled, Dicey
-  Bar does **not** start its own `NotificationServer`. The island reads
-  `live.json` read-only alongside Omarchy's toasts.
-- **Single pop-ups (host disabled):** Disable Omarchy's built-in notification
-  plugin:
-
-  ```bash
-  omarchy plugin disable omarchy.notifications
-  ```
-
-  Dicey Bar detects `omarchy.notifications` in `shell.json`'s `disabledPlugins`
-  and activates its temporary headless server automatically: no duplicate toasts,
-  instant delivery (including transient notifications), direct keyed activation
-  and dismissal, and full `history.json` / DND / shortcut compatibility (including
-  independent plugins such as `dicey-home`).
-- **Restore Omarchy's default toasts at any time:**
-
-  ```bash
-  omarchy plugin enable omarchy.notifications
-  ```
-
-  Dicey Bar immediately tears down its temporary `NotificationServer` before
-  the host resumes. This temporary server will be removed once Omarchy adds a
-  supported way to hide default toasts.
+- **Automatic handoff:** When `dicey.bar` is the active bar with the island
+  enabled, `NotificationService.qml` automatically disables
+  `omarchy.notifications` (recording a private marker under
+  `~/.local/state/omarchy/`) and starts the headless server after a short D-Bus
+  release delay: zero duplicate toasts, instant delivery (including transient
+  notifications), direct keyed click/dismiss, and full `history.json` / DND /
+  shortcut compatibility (including independent plugins such as `dicey-home`).
+- **Automatic restore:** Turning `"notificationIsland": false` in `shell.json`,
+  switching back to `omarchy.bar`, or running `omarchy plugin remove dicey.bar`
+  automatically re-enables `omarchy.notifications` (normal shell restarts leave
+  it untouched). `scripts/dev.py` likewise journals and disables
+  `omarchy.notifications` on `start` and re-enables it on Ctrl+C / `restore`.
+- **Manual fallback:** If `omarchy.notifications` was left disabled after an
+  uncatchable crash, restore stock toasts anytime with
+  `omarchy plugin enable omarchy.notifications`. This temporary server will be
+  removed once Omarchy adds a supported way to hide default toasts (tracked in
+  #28).
 
 ## Activation
 

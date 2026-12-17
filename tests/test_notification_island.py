@@ -67,6 +67,10 @@ TestCase {
         verify(!IslandModel.hostNotificationsDisabled(JSON.stringify({ disabledPlugins: ["omarchy.dock"] })))
         verify(IslandModel.hostNotificationsDisabled(JSON.stringify({ disabledPlugins: ["omarchy.dock", "omarchy.notifications"] })))
         verify(!IslandModel.hostNotificationsDisabled(" ".repeat(IslandModel.MAX_CONFIG_CHARS + 1)))
+        verify(!IslandModel.barSelected("", "dicey.bar"))
+        verify(!IslandModel.barSelected("{}", "dicey.bar"))
+        verify(!IslandModel.barSelected(JSON.stringify({ bar: { id: "omarchy.bar" } }), "dicey.bar"))
+        verify(IslandModel.barSelected(JSON.stringify({ bar: { id: "dicey.bar" } }), "dicey.bar"))
     }
 
     function test_first_read_seeds_without_showing() {
@@ -205,7 +209,22 @@ class NotificationIslandTest(unittest.TestCase):
         self.assertNotIn("PanelWindow", daemon)
         self.assertIn("NotificationServer", daemon)
         self.assertIn("hostNotificationsDisabled", service)
+        self.assertIn("applyingShellConfig", service)
         self.assertIn("bar.notificationService", DND.read_text())
+
+    def test_service_applies_full_config_before_reconciling_and_reconciles_after_cooldown(self):
+        service = SERVICE.read_text()
+        # N1: shellConfigLoaded must not arm reconciliation before both flags update.
+        apply_block = re.search(r"function applyShellConfig\(raw\) \{.*?\n  \}", service, re.S)
+        self.assertIsNotNone(apply_block)
+        body = apply_block.group(0)
+        self.assertLess(body.index("applyingShellConfig = true"), body.index("barSelectedInConfig ="))
+        self.assertLess(body.index("hostNotificationsDisabled ="), body.index("applyingShellConfig = false"))
+        self.assertLess(body.index("applyingShellConfig = false"), body.index("syncHostNotifications()"))
+        # N2: cooldown expiry must reconcile any state change queued while in flight.
+        cooldown_block = re.search(r"id: manageCooldown.*?\n  \}", service, re.S)
+        self.assertIsNotNone(cooldown_block)
+        self.assertIn("service.syncHostNotifications()", cooldown_block.group(0))
 
 
 if __name__ == "__main__":
