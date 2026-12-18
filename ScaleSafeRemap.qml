@@ -27,7 +27,7 @@ Item {
   Connections {
     target: root.screen
 
-    function queueRemap() { settleTimer.restart() }
+    function queueRemap() { if (!root.remapping) settleTimer.restart() }
     function onXChanged() { queueRemap() }
     function onYChanged() { queueRemap() }
     function onWidthChanged() { queueRemap() }

@@ -119,6 +119,7 @@ PopupCard {
   readonly property real targetCaret: {
     void root.caretEpoch
     void Commons.I18n.rightToLeft
+    if (!root.open && !root.visible) return 0
     const edgeLen = horiz ? surface.width : surface.height
     if (!(edgeLen > 0)) return 0
     const win = root.anchorWindow
@@ -166,16 +167,31 @@ PopupCard {
   Component.onCompleted: syncTrackedAncestors()
   Component.onDestruction: disconnectTracked()
 
-  // Use the same theme index and fallback as the Omarchy dock.
+  property var _appCache: ({})
+  property int _appCacheSize: 0
+
+  // Use the same theme index and fallback as the Omarchy dock, memoized by
+  // candidate IDs so hovering across tiles avoids repeated heuristic lookups.
   function resolve(win) {
     const ids = Model.appCandidates(win)
+    const key = ids.join("|")
+    if (key && Object.prototype.hasOwnProperty.call(_appCache, key)) return _appCache[key]
     let entry = null
     for (let i = 0; !entry && i < ids.length; ++i)
       entry = DesktopEntries.heuristicLookup(ids[i])
     const icons = entry && entry.icon ? [entry.icon, ...ids] : ids
     const library = root.bar?.shell?.appLibrary
     const icon = library ? library.iconSource(icons) : Quickshell.iconPath(icons[0] || "", "application-x-executable")
-    return {icon: icon, name: entry?.name || ids[0] || ""}
+    const resolved = {icon: icon, name: entry?.name || ids[0] || ""}
+    if (key) {
+      if (_appCacheSize > 128) {
+        _appCache = {}
+        _appCacheSize = 0
+      }
+      _appCache[key] = resolved
+      _appCacheSize += 1
+    }
+    return resolved
   }
 
   component Caption: Text {
@@ -228,12 +244,30 @@ PopupCard {
           LayoutMirroring.enabled: false
 
           Image {
+            id: wallpaperImage
+            objectName: "workspacePreviewWallpaper"
             anchors.fill: parent
-            source: root.visible && root.bar ? "file://" + root.bar.stateHome + "/omarchy/current/background" : ""
-            sourceSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
+            readonly property string wallpaperUrl: root.bar ? "file://" + root.bar.stateHome + "/omarchy/current/background" : ""
+            readonly property int bgRevision: root.bar && "backgroundRevision" in root.bar ? root.bar.backgroundRevision : 0
+            property bool _reloading: false
+            source: _reloading ? "" : wallpaperUrl
+            sourceSize: Qt.size(Math.max(1, Math.round(Style.space(360) * 2)), Math.max(1, Math.round(Style.space(270) * 2)))
             asynchronous: true
             cache: false
             fillMode: Image.PreserveAspectCrop
+
+            function reloadWallpaper() {
+              if (!wallpaperUrl) return
+              _reloading = true
+              Qt.callLater(function() { wallpaperImage._reloading = false })
+            }
+
+            onBgRevisionChanged: reloadWallpaper()
+
+            Connections {
+              target: root
+              function onTintChanged() { wallpaperImage.reloadWallpaper() }
+            }
           }
 
           Rectangle {
@@ -311,7 +345,8 @@ PopupCard {
                   source: frame.app.icon
                   width: frame.iconSize
                   height: width
-                  sourceSize: Qt.size(Math.max(1, width * 2), Math.max(1, height * 2))
+                  sourceSize: Qt.size(Style.space(88), Style.space(88))
+                  asynchronous: true
                   fillMode: Image.PreserveAspectFit
                   smooth: true
                   opacity: frame.focused || frame.hovered ? 1 : 0.9
@@ -347,6 +382,7 @@ PopupCard {
             Layout.preferredWidth: Style.space(15)
             Layout.preferredHeight: Style.space(15)
             sourceSize: Qt.size(Style.space(30), Style.space(30))
+            asynchronous: true
             fillMode: Image.PreserveAspectFit
             smooth: true
           }

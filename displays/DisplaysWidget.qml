@@ -61,7 +61,7 @@ Panel {
   }
 
   readonly property bool dirty: {
-    if (!draft.length || draft.length !== live.length) return false
+    if (!opened || !draft.length || draft.length !== live.length) return false
     if (textSizeEdited && draftTextSize !== openedTextSize) return true
     if (nightLightEdited && !Model.sameNightLight(draftNightLight, openedNightLight)) return true
     if (brightnessEdited) return true
@@ -72,8 +72,8 @@ Panel {
     return false
   }
   readonly property var current: selected >= 0 && selected < draft.length ? draft[selected] : null
-  readonly property var currentMonitor: current ? monitorByName(current.name) : null
-  readonly property var currentGroups: currentMonitor ? Model.modeGroups(currentMonitor.availableModes) : []
+  readonly property var currentMonitor: opened && current ? monitorByName(current.name) : null
+  readonly property var currentGroups: opened && currentMonitor ? Model.modeGroups(currentMonitor.availableModes) : []
   readonly property var currentRates: {
     if (!current || !current.mode) return []
     for (var i = 0; i < currentGroups.length; i++)
@@ -133,11 +133,13 @@ Panel {
   }
   readonly property bool currentHasSavedProfile: !!(service && current && service.hasSavedProfile(current.fp))
   // Read-only DDC/CI auto-pause status for the selected monitor (no setting).
-  // Explicitly touch service.ddcStates and service.memory so Qt re-evaluates live.
+  // Bound to service.ddcStatusSerial (not raw ddcStates) so steady-state
+  // 2s/5s poll ticks do not re-evaluate when status is unchanged.
   readonly property var currentDdcStatus: {
-    var _states = service ? service.ddcStates : null
-    var _mem = service ? service.memory : null
-    return (service && current && !current.internal) ? service.ddcStatusFor(current.fp) : null
+    if (!opened || !service || !current || current.internal) return null
+    var _serial = service.ddcStatusSerial
+    var _mem = service.memory
+    return service.ddcStatusFor(current.fp)
   }
   readonly property bool currentPausedForInput: !!current && current.autoOff && current.offReason === "input"
   readonly property bool canWakeNow: !!service && !service.confirming && !service.applyInFlight && !service.revertInFlight
@@ -551,6 +553,7 @@ Panel {
   Connections {
     target: root.service
     function onRefreshed() {
+      if (!root.opened) return
       if (!root.edited) {
         if (!root.service || !root.service.wakePending) root.resetDraft()
         if (root.pendingHostSelect && root.selectHostDisplay()) {
@@ -619,12 +622,15 @@ Panel {
     }
   }
 
+  property bool _opening: false
+
   onOpenedChanged: {
     if (!opened) {
       pendingHostSelect = false
       applyingPending = false
       return
     }
+    _opening = true
     openedTextSize = Style.font.baseSize
     draftTextSize = Style.font.baseSize
     textSizeEdited = false
@@ -636,11 +642,12 @@ Panel {
     syncNightLightFromService()
     resetDraft()
     pendingHostSelect = !selectHostDisplay()
+    _opening = false
     if (service) service.refresh()
     readAllBrightness(true)
   }
   onSelectedChanged: {
-    readBrightness()
+    if (!_opening) readBrightness()
   }
 
   // ---------------------------------------------------------------- brightness (per monitor)
@@ -1136,12 +1143,12 @@ Panel {
             spacing: Style.space(6)
 
             Repeater {
-              model: root.draft
+              model: root.draft.length
 
               Rectangle {
                 id: tabPill
-                required property var modelData
                 required property int index
+                readonly property var modelData: root.draft[index] || ({ name: "", enabled: false, autoOff: false, offReason: "", mirrorOf: "" })
                 readonly property bool isSelected: root.selected === index
                 readonly property bool isActive: modelData.enabled && !modelData.autoOff
                 readonly property bool isMirrored: isActive && !!modelData.mirrorOf
@@ -2568,12 +2575,12 @@ Panel {
         }
 
         Repeater {
-          model: root.draft
+          model: root.draft.length
 
           Rectangle {
             id: tile
-            required property var modelData
             required property int index
+            readonly property var modelData: root.draft[index] || ({ name: "", enabled: false, autoOff: false, mirrorOf: "", scale: 1, x: 0, y: 0, transform: 0, mode: null })
             readonly property bool shown: modelData.enabled && !modelData.autoOff && !modelData.mirrorOf
             readonly property var rect: canvas.dragIndex === index && canvas.dragRect ? canvas.dragRect : Model.rectOf(modelData)
             readonly property var box: Model.projectCanvasRect(rect, canvas.view)
@@ -2706,10 +2713,12 @@ Panel {
               cursorShape: canvas.dragIndex === tile.index ? Qt.ClosedHandCursor : Qt.OpenHandCursor
               property var dragAnchor: null
               property var start: null
+              property var dragOthers: []
 
               onPressed: function(mouse) {
                 root.selected = tile.index
                 start = Model.rectOf(tile.modelData)
+                dragOthers = canvas.others(tile.index)
                 canvas.dragBounds = canvas.boundsFor(root.draft)
                 var p0 = mapToItem(tilesStage, mouse.x, mouse.y)
                 dragAnchor = Model.createDragAnchor(p0, start, canvas.view.k)
@@ -2725,11 +2734,20 @@ Panel {
                 // Hold Shift to disable magnetic snapping for 1px fine positioning;
                 // otherwise snap cleanly within 8px on-screen toward edges & H/V centers.
                 var shiftHeld = !!(mouse.modifiers & Qt.ShiftModifier)
-                canvas.shiftFreeMove = shiftHeld
+                if (canvas.shiftFreeMove !== shiftHeld) canvas.shiftFreeMove = shiftHeld
                 var snapThreshold = shiftHeld ? 0 : (Style.space(8) / canvas.view.k)
-                var res = Model.attachWithGuides(wanted, canvas.others(tile.index), snapThreshold)
-                canvas.dragRect = res.rect
-                canvas.activeSnap = res.snap
+                var res = Model.attachWithGuides(wanted, dragOthers, snapThreshold)
+                var prevR = canvas.dragRect
+                if (!prevR || prevR.x !== res.rect.x || prevR.y !== res.rect.y
+                    || prevR.w !== res.rect.w || prevR.h !== res.rect.h) {
+                  canvas.dragRect = res.rect
+                }
+                var prevS = canvas.activeSnap
+                var nextS = res.snap
+                if ((!prevS !== !nextS)
+                    || (prevS && nextS && (prevS.axis !== nextS.axis || prevS.guidePos !== nextS.guidePos))) {
+                  canvas.activeSnap = nextS
+                }
                 if (canvas.expandDragBounds(res.rect)) {
                   dragAnchor = Model.rebaseDragAnchor(dragAnchor, p, wanted, canvas.view.k)
                 }
@@ -2746,6 +2764,7 @@ Panel {
                 canvas.shiftFreeMove = false
                 dragAnchor = null
                 start = null
+                dragOthers = []
                 if (!moved) return
                 var next = root.draft.map(root.copyOutput)
                 next[index].x = r.x

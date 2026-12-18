@@ -268,6 +268,11 @@ TestCase {
         compare(BarModel.fullscreenOn(toplevels, 2), true)
         compare(BarModel.fullscreenOn(toplevels, 3), false)
         compare(BarModel.fullscreenOn(null, 2), false)
+        var fsMap = BarModel.fullscreenWorkspaceMap(toplevels)
+        compare(!!fsMap[1], false)
+        compare(!!fsMap[2], true)
+        compare(!!fsMap[3], false)
+        compare(Object.keys(BarModel.fullscreenWorkspaceMap(null)).length, 0)
     }
 
     function test_merge_display_entries_deduplicates_when_both_exist() {
