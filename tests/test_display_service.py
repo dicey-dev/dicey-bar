@@ -35,12 +35,15 @@ STUB_MODULES = {
     property string text
     signal streamFinished()
 }""",
+        "SplitParser": """QtObject {
+    signal read(string data)
+}""",
         "Process": """QtObject {
     property var command
     property bool running: false
     property bool stdinEnabled: false
-    property StdioCollector stdout
-    property StdioCollector stderr
+    property var stdout
+    property var stderr
     signal started()
     signal exited(int exitCode)
     function write(input) {}
@@ -160,6 +163,67 @@ TestCase {
         compare(commands("omarchy-display-text-size"), [["omarchy-display-text-size", "16"]])
         compare(service.liveNightLight, nightLight)
         compare(brightnessWrites(), [], "Unexpected brightness writes on attach")
+    }
+
+    function test_steady_state_ddc_poll_does_not_cascade_live_plan() {
+        var service = createTemporaryObject(displayService, this)
+        verify(service)
+        var mon = [monitor("eDP-1", 0), monitor("HDMI-A-1", 1920)]
+        var savedPlan = Model.planFromLive(mon, {})
+        var memory = Model.remember({}, savedPlan, "")
+        service.monitors = mon
+        service.memory = memory
+        service.loaded = true
+        service.liveDpms = { "eDP-1": true, "HDMI-A-1": true }
+
+        var fp = savedPlan[1].fp
+        var baseState = {
+            state: "WATCHING", mode: "scdc", connector: "HDMI-A-1",
+            expected: "", pausedCode: "", pausedReason: "",
+            otherStreak: 0, failStreak: 0, held: false, lastPollAt: 1000
+        }
+        var s1 = {}; s1[fp] = baseState
+        service.ddcStates = s1
+
+        var livePlanFires = 0
+        var ddcOffFires = 0
+        var statusSerialBefore = service.ddcStatusSerial
+        service.livePlanChanged.connect(function() { livePlanFires++ })
+        service.ddcOffChanged.connect(function() { ddcOffFires++ })
+
+        // Simulate 5 steady-state 2s SCDC ticks that only advance lastPollAt
+        // and return the same DPMS map.
+        for (var i = 0; i < 5; i++) {
+            var nextStates = {}
+            nextStates[fp] = Object.assign({}, baseState, { lastPollAt: 3000 + i * 2000 })
+            service.ddcStates = nextStates
+            service.finishPollBatch(0, {
+                ok: true, dpmsKnown: true, globalIdle: false,
+                dpms: { "eDP-1": true, "HDMI-A-1": true },
+                dpmsAtMs: 5000 + i * 2000,
+                readings: {}, suspendMs: 0
+            }, [], service.ddcPollEpoch, 3000 + i * 2000)
+        }
+        compare(livePlanFires, 0)
+        compare(ddcOffFires, 0)
+        compare(service.ddcStatusSerial, statusSerialBefore)
+    }
+
+    function test_nightlight_coalesces_queued_updates_and_idle_timer_stops_without_externals() {
+        var service = createTemporaryObject(displayService, this)
+        verify(service)
+        service.monitors = [monitor("eDP-1", 0)]
+        service.loaded = true
+        compare(service.ddcEffectiveInterval, 0)
+
+        // Hold currentJob busy so subsequent setNightLight calls queue and coalesce.
+        service.currentJob = { args: ["state"], input: null, done: null }
+        service.setNightLight(true, 3200, null)
+        service.setNightLight(true, 3500, null)
+        service.setNightLight(true, 3900, null)
+        compare(service.jobs.length, 1)
+        compare(service.jobs[0].args, ["nightlight", "on", "3900"])
+        service.currentJob = null
     }
 }
 """

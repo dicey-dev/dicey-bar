@@ -38,7 +38,8 @@ Item {
   property var liveNightLight: ({ enabled: false, kelvin: 4000 })
   // Monitors left off for now (lid shut, switched to another input), keyed by
   // fingerprint, and the current state as a plan with those marked.
-  readonly property var currentAutoOff: Model.autoOffFor(Model.planFromLive(monitors, memory), lidClosed, ddcOff)
+  readonly property var basePlan: Model.planFromLive(monitors, memory)
+  readonly property var currentAutoOff: Model.autoOffFor(basePlan, lidClosed, ddcOff)
   readonly property var livePlan: Model.planFromLive(monitors, memory, currentAutoOff, ddcPauseModes, appliedParks)
   // Mirror-parks this service applied ({ connector: [target, ...] }), recorded
   // before each apply and narrowed to what Hyprland shows on every refresh, so
@@ -55,13 +56,61 @@ Item {
   // DDC/CI auto-pause: learned inputs (ddc.json), one state per external
   // monitor, and the pauses derived from those states alone, so a pause can
   // never outlive the state behind it.
+  // `ddcOff`, `ddcPauseModes`, `ddcStatusSerial`, and `ddcPollPace` are synced
+  // with structural equality guards on `onDdcStatesChanged` so steady-state
+  // 2s/5s ticks (which only advance `lastPollAt`) do not fire downstream
+  // `livePlan` / widget binding cascades.
   property var ddcMemory: ({ version: 1, monitors: {} })
   property var ddcStates: ({})
-  readonly property var ddcOff: Model.ddcOffMap(ddcStates)
+  property var ddcOff: ({})
   // How each paused monitor is kept off: "mirror" (HDMI SCDC: parked lit as a
   // mirror, live only) or "disable" (DDC/CI). Never decides whether a live
   // mirror is a park; that is `appliedParks`.
-  readonly property var ddcPauseModes: Model.ddcPauseModes(ddcStates)
+  property var ddcPauseModes: ({})
+  property int ddcStateCount: 0
+  property int ddcPollPace: 0
+  property int ddcStatusSerial: 0
+  property string _ddcStatusSig: ""
+
+  function _sameFlatMap(a, b) {
+    if (a === b) return true
+    if (!a || !b) return false
+    var ka = Object.keys(a)
+    var kb = Object.keys(b)
+    if (ka.length !== kb.length) return false
+    for (var i = 0; i < ka.length; i++) {
+      var k = ka[i]
+      if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return false
+    }
+    return true
+  }
+
+  function _syncDdcDerived() {
+    var states = ddcStates || {}
+    var keys = Object.keys(states)
+    ddcStateCount = keys.length
+    var nextOff = Model.ddcOffMap(states)
+    if (!_sameFlatMap(ddcOff, nextOff)) ddcOff = nextOff
+    var nextModes = Model.ddcPauseModes(states)
+    if (!_sameFlatMap(ddcPauseModes, nextModes)) ddcPauseModes = nextModes
+    ddcPollPace = Model.ddcPollInterval(states, 0, liveDpms, false)
+    var parts = []
+    for (var i = 0; i < keys.length; i++) {
+      var fp = keys[i]
+      var st = states[fp]
+      if (!st) continue
+      parts.push(fp + "|" + st.state + "|" + (st.mode || "") + "|" + (st.expected || "")
+        + "|" + (st.pausedCode || "") + "|" + (st.pausedReason || "") + "|" + (st.connector || ""))
+    }
+    var sig = parts.join("\n")
+    if (sig !== _ddcStatusSig) {
+      _ddcStatusSig = sig
+      ddcStatusSerial = ddcStatusSerial + 1
+    }
+  }
+
+  onDdcStatesChanged: _syncDdcDerived()
+  onLiveDpmsChanged: ddcPollPace = Model.ddcPollInterval(ddcStates || {}, 0, liveDpms, false)
   // Bumped whenever an in-flight reading must be ignored (wake, forget, apply).
   property int ddcPollEpoch: 0
   property int ddcPollStartEpoch: 0
@@ -245,7 +294,7 @@ Item {
             var dm = data.monitors[d]
             if (dm && dm.name && dm.disabled !== true) dpms[dm.name] = dm.dpmsStatus !== false
           }
-          service.liveDpms = dpms
+          if (!service._sameFlatMap(service.liveDpms, dpms)) service.liveDpms = dpms
           service.liveGlobalIdle = Model.ddcGlobalIdle(data.monitors)
         }
         var effectiveRemoved = {}
@@ -449,13 +498,13 @@ Item {
 
   // Which monitors can be read now. While the whole desktop is DPMS-idle no
   // unpaused monitor is (its evidence is held), and paused ones stay paused.
-  function ddcPollableMap() {
+  function ddcPollableMap(cachedPlan, cachedIdentified) {
     var out = {}
-    var plan = unpausedPlan()
+    var plan = cachedPlan || unpausedPlan()
     var lm = liveMonitors
     var intended = {}
     for (var p = 0; p < plan.length; p++) intended[plan[p].fp] = plan[p]
-    var identified = Model.planFromLive(monitors, memory, {})
+    var identified = cachedIdentified || basePlan
     for (var i = 0; i < identified.length; i++) {
       var o = identified[i]
       if (!o || o.internal) continue
@@ -476,37 +525,74 @@ Item {
 
   property var ddcPollTargets: []
   property bool ddcPollBusy: false
-  property bool ddcPollExited: false
-  property bool ddcPollStreamDone: false
-  property int ddcPollExitCode: 0
-  property string ddcPollText: ""
+  property int ddcPollReqId: 0
+  property string ddcPollPendingLine: ""
   property double ddcPollStartedAt: 0
 
   property var scdcPollTargets: []
   property bool scdcPollBusy: false
-  property bool scdcPollExited: false
-  property bool scdcPollStreamDone: false
-  property int scdcPollExitCode: 0
-  property string scdcPollText: ""
+  property int scdcPollReqId: 0
+  property string scdcPollPendingLine: ""
   property int scdcPollStartEpoch: 0
   property double scdcPollStartedAt: 0
+  property int _workerSeq: 0
   // Helper monotonic time of the newest power-state snapshot taken in.
   property double lastDpmsAtMs: 0
+
+  function _sendWorkerRequest(proc, args, isScdc) {
+    _workerSeq = _workerSeq + 1
+    var reqId = _workerSeq
+    var line = JSON.stringify({ id: reqId, args: args }) + "\n"
+    if (isScdc) {
+      scdcPollReqId = reqId
+      scdcPollPendingLine = ""
+    } else {
+      ddcPollReqId = reqId
+      ddcPollPendingLine = ""
+    }
+    if (proc.running) {
+      proc.write(line)
+      return true
+    }
+    if (isScdc) scdcPollPendingLine = line
+    else ddcPollPendingLine = line
+    proc.command = ["python3", "-I", service.helperPath, "ddc-worker"]
+    proc.stdinEnabled = true
+    proc.running = true
+    return proc.running
+  }
+
+  function _stopIdleWorkers() {
+    if (scdcPollProc.running && !scdcPollBusy) {
+      try { scdcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
+      scdcPollProc.running = false
+    }
+    if (ddcPollProc.running && !ddcPollBusy) {
+      try { ddcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
+      ddcPollProc.running = false
+    }
+  }
+
+  Component.onDestruction: {
+    if (scdcPollProc.running) {
+      try { scdcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
+      scdcPollProc.running = false
+    }
+    if (ddcPollProc.running) {
+      try { ddcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
+      ddcPollProc.running = false
+    }
+  }
 
   function startScdcPoll(targets, now) {
     scdcPollTargets = targets
     scdcPollStartEpoch = ddcPollEpoch
     scdcPollStartedAt = now
     scdcPollBusy = true
-    scdcPollExited = false
-    scdcPollStreamDone = false
-    scdcPollExitCode = 0
-    scdcPollText = ""
-    scdcPollProc.command = ["python3", "-I", service.helperPath, "ddc-read"]
-      .concat(Model.ddcReadArgs(targets, ddcStates))
-    scdcPollProc.running = true
-    if (!scdcPollProc.running && scdcPollBusy) {
+    var args = Model.ddcReadArgs(targets, ddcStates)
+    if (!_sendWorkerRequest(scdcPollProc, args, true) && scdcPollBusy) {
       scdcPollTargets = []
+      scdcPollPendingLine = ""
       scdcPollBusy = false
       pumpBrightness()
       flushBrightnessIdleWaiters()
@@ -518,18 +604,13 @@ Item {
     ddcPollStartEpoch = ddcPollEpoch
     ddcPollStartedAt = now
     ddcPollBusy = true
-    ddcPollExited = false
-    ddcPollStreamDone = false
-    ddcPollExitCode = 0
-    ddcPollText = ""
     // Each connector with the bus a detect found for it, `@scdc` for monitors
     // watched through HDMI SCDC; `--detect` only for DDC connectors still
     // probing with no bus known.
-    ddcPollProc.command = ["python3", "-I", service.helperPath, "ddc-read"]
-      .concat(Model.ddcReadArgs(targets, ddcStates))
-    ddcPollProc.running = true
-    if (!ddcPollProc.running && ddcPollBusy) {
+    var args = Model.ddcReadArgs(targets, ddcStates)
+    if (!_sendWorkerRequest(ddcPollProc, args, false) && ddcPollBusy) {
       ddcPollTargets = []
+      ddcPollPendingLine = ""
       ddcPollBusy = false
       pumpBrightness()
       flushBrightnessIdleWaiters()
@@ -539,8 +620,8 @@ Item {
   function pollInputs() {
     if (!loaded || !Model.hasMemory(memory)) return
     if (confirming || applyInFlight || persistInFlight || revertInFlight || brightnessBusy) return
-    var scdcFree = !scdcPollBusy && !scdcPollProc.running
-    var ddcFree = !ddcPollBusy && !ddcPollProc.running
+    var scdcFree = !scdcPollBusy
+    var ddcFree = !ddcPollBusy
     if (!scdcFree && !ddcFree) return
     var now = Date.now()
     var pollable = ddcPollableMap()
@@ -567,56 +648,50 @@ Item {
       if (item.mode === "scdc") scdcTargets.push(item)
       else ddcTargets.push(item)
     }
-    // Settled Tier 1 SCDC (<1ms read-only) runs on its own Process so a slow
+    // Settled Tier 1 SCDC (<1ms read-only) runs on its own worker so a slow
     // 4 s VCP/DDC read on another monitor never stalls a 2 s SCDC tick.
     if (scdcFree && scdcTargets.length) startScdcPoll(scdcTargets, now)
     // Nothing due, but a DPMS wake is awaited (one monitor asleep on its own):
     // a power-state-only read (no connector, no I2C) notices it.
-    var needsDpmsProbe = !ddcTargets.length && !scdcTargets.length && !scdcPollBusy && !scdcPollProc.running
+    var needsDpmsProbe = !ddcTargets.length && !scdcTargets.length && !scdcPollBusy
       && Model.ddcNeedsDpmsProbe(ddcStates, liveDpms, liveGlobalIdle)
     if (ddcFree && (ddcTargets.length || needsDpmsProbe)) startDdcPoll(ddcTargets, now)
   }
 
-  function finishDdcPoll() {
-    if (!ddcPollBusy || !ddcPollExited || !ddcPollStreamDone) return
-    var exitCode = ddcPollExitCode
-    var rawText = ddcPollText
-    var targets = ddcPollTargets
-    var startEpoch = ddcPollStartEpoch
-    var startedAt = ddcPollStartedAt
-    ddcPollTargets = []
-    ddcPollBusy = false
-    ddcPollExited = false
-    ddcPollStreamDone = false
-    ddcPollText = ""
-    finishPollBatch(exitCode, rawText, targets, startEpoch, startedAt)
+  function _handleWorkerLine(line, isScdc) {
+    var msg = null
+    try {
+      msg = JSON.parse(String(line || "null"))
+    } catch (e) {
+      msg = null
+    }
+    if (isScdc) {
+      if (!scdcPollBusy) return
+      if (msg && typeof msg.id === "number" && msg.id !== scdcPollReqId) return
+      var sTargets = scdcPollTargets
+      var sEpoch = scdcPollStartEpoch
+      var sStarted = scdcPollStartedAt
+      scdcPollTargets = []
+      scdcPollBusy = false
+      finishPollBatch(msg && typeof msg.code === "number" ? msg.code : 1,
+                      msg ? msg.data : null, sTargets, sEpoch, sStarted)
+    } else {
+      if (!ddcPollBusy) return
+      if (msg && typeof msg.id === "number" && msg.id !== ddcPollReqId) return
+      var dTargets = ddcPollTargets
+      var dEpoch = ddcPollStartEpoch
+      var dStarted = ddcPollStartedAt
+      ddcPollTargets = []
+      ddcPollBusy = false
+      finishPollBatch(msg && typeof msg.code === "number" ? msg.code : 1,
+                      msg ? msg.data : null, dTargets, dEpoch, dStarted)
+    }
   }
 
-  function finishScdcPoll() {
-    if (!scdcPollBusy || !scdcPollExited || !scdcPollStreamDone) return
-    var exitCode = scdcPollExitCode
-    var rawText = scdcPollText
-    var targets = scdcPollTargets
-    var startEpoch = scdcPollStartEpoch
-    var startedAt = scdcPollStartedAt
-    scdcPollTargets = []
-    scdcPollBusy = false
-    scdcPollExited = false
-    scdcPollStreamDone = false
-    scdcPollText = ""
-    finishPollBatch(exitCode, rawText, targets, startEpoch, startedAt)
-  }
-
-  function finishPollBatch(exitCode, rawText, targets, startEpoch, startedAt) {
+  function finishPollBatch(exitCode, data, targets, startEpoch, startedAt) {
     var stale = startEpoch !== ddcPollEpoch
       || confirming || applyInFlight || persistInFlight
       || revertInFlight || !Model.hasMemory(memory)
-    var data = null
-    try {
-      data = JSON.parse(String(rawText || "null"))
-    } catch (e) {
-      data = null
-    }
     var good = exitCode === 0 && data && data.readings && typeof data.readings === "object"
     // Hyprland's power state unknown: the helper read nothing, and unknown
     // is never taken for awake (or for a failed read).
@@ -633,7 +708,7 @@ Item {
       var dpms = {}
       for (var k in liveDpms) dpms[k] = liveDpms[k]
       for (var n in data.dpms) dpms[n] = data.dpms[n] !== false
-      liveDpms = dpms
+      if (!_sameFlatMap(liveDpms, dpms)) liveDpms = dpms
     }
     if (known && dpmsFresh && typeof data.globalIdle === "boolean") liveGlobalIdle = data.globalIdle
     var resumed = good && checkSuspendClock(data.suspendMs, Date.now())
@@ -653,82 +728,81 @@ Item {
       if (wasIdle && !liveGlobalIdle && reconcilePending)
         refresh(function(ok) { if (ok) service.reconcile(true) })
     } else if (!stale) {
+      // Compute plan and pollable map once for both hold-sync and observation.
+      var cachedPlan = unpausedPlan()
+      var pollableNow = ddcPollableMap(cachedPlan)
       // Sync hold state against the fresh DPMS snapshot first so any output
       // that just went asleep or woke on its own gets an immediate hold/grace.
-      var syncHeld = Model.ddcHold(ddcStates, ddcPollableMap(), Date.now())
+      var syncHeld = Model.ddcHold(ddcStates, pollableNow, Date.now())
       if (syncHeld.changed) ddcStates = syncHeld.states
       // A failed read is never dropped: it counts as ambiguous, so a paused
       // monitor still fails open and a pause streak is broken.
-      observeReadings(targets, good ? data.readings : Model.ddcFailedReadings(targets), startedAt)
+      observeReadings(targets, good ? data.readings : Model.ddcFailedReadings(targets), startedAt, cachedPlan, pollableNow)
     }
     pumpBrightness()
     flushBrightnessIdleWaiters()
   }
 
-  // Dedicated Process so a slow I2C read never blocks Apply, Revert, or
-  // refresh; it shares the bus with brightness, so the two take turns.
-  // Waits for BOTH process exit and stdout EOF (StdioCollector.onStreamFinished)
-  // because fast <1ms SCDC reads can fire onExited before stdout finishes flushing.
+  // Persistent lightweight worker so steady-state DDC/VCP polling avoids
+  // cold-starting Python every 5 s; shares the I2C bus with brightness.
   Process {
     id: ddcPollProc
-    stdout: StdioCollector {
-      id: ddcPollOut
-      waitForEnd: true
-      onStreamFinished: {
-        service.ddcPollText = String(ddcPollOut.text || "")
-        service.ddcPollStreamDone = true
-        service.finishDdcPoll()
+    stdout: SplitParser {
+      onRead: function(line) { service._handleWorkerLine(line, false) }
+    }
+    onStarted: {
+      if (service.ddcPollPendingLine) {
+        var line = service.ddcPollPendingLine
+        service.ddcPollPendingLine = ""
+        ddcPollProc.write(line)
       }
     }
     onRunningChanged: {
-      if (!running && service.ddcPollBusy && !service.ddcPollExited) {
-        // Asynchronous spawn failure: unblock polling and brightness queue.
-        service.ddcPollExitCode = 1
-        service.ddcPollExited = true
-        service.ddcPollStreamDone = true
-        service.finishDdcPoll()
+      if (!running && service.ddcPollBusy) {
+        service.ddcPollPendingLine = ""
+        var targets = service.ddcPollTargets
+        var epoch = service.ddcPollStartEpoch
+        var started = service.ddcPollStartedAt
+        service.ddcPollTargets = []
+        service.ddcPollBusy = false
+        service.finishPollBatch(1, null, targets, epoch, started)
       }
-    }
-    onExited: function(exitCode) {
-      service.ddcPollExitCode = exitCode
-      service.ddcPollExited = true
-      service.finishDdcPoll()
     }
   }
 
-  // Independent lightweight Process for settled Tier 1 HDMI SCDC (<1ms) so a
-  // slow DDC/VCP read in ddcPollProc never delays a 2 s SCDC tick.
+  // Persistent lightweight worker for settled Tier 1 HDMI SCDC (<1ms I2C) so
+  // 2 s ticks cost <1ms CPU instead of cold-starting Python every 2 s, and a
+  // slow DDC/VCP read in ddcPollProc never delays an SCDC tick.
   Process {
     id: scdcPollProc
-    stdout: StdioCollector {
-      id: scdcPollOut
-      waitForEnd: true
-      onStreamFinished: {
-        service.scdcPollText = String(scdcPollOut.text || "")
-        service.scdcPollStreamDone = true
-        service.finishScdcPoll()
+    stdout: SplitParser {
+      onRead: function(line) { service._handleWorkerLine(line, true) }
+    }
+    onStarted: {
+      if (service.scdcPollPendingLine) {
+        var line = service.scdcPollPendingLine
+        service.scdcPollPendingLine = ""
+        scdcPollProc.write(line)
       }
     }
     onRunningChanged: {
-      if (!running && service.scdcPollBusy && !service.scdcPollExited) {
-        service.scdcPollExitCode = 1
-        service.scdcPollExited = true
-        service.scdcPollStreamDone = true
-        service.finishScdcPoll()
+      if (!running && service.scdcPollBusy) {
+        service.scdcPollPendingLine = ""
+        var targets = service.scdcPollTargets
+        var epoch = service.scdcPollStartEpoch
+        var started = service.scdcPollStartedAt
+        service.scdcPollTargets = []
+        service.scdcPollBusy = false
+        service.finishPollBatch(1, null, targets, epoch, started)
       }
-    }
-    onExited: function(exitCode) {
-      service.scdcPollExitCode = exitCode
-      service.scdcPollExited = true
-      service.finishScdcPoll()
     }
   }
 
-  function observeReadings(targets, readings, startedAt) {
+  function observeReadings(targets, readings, startedAt, cachedPlan, cachedPollable) {
     var now = Date.now()
     var pollAt = startedAt > 0 && startedAt <= now ? startedAt : now
-    var plan = unpausedPlan()
-    var pollableNow = ddcPollableMap()
+    var plan = cachedPlan || unpausedPlan()
+    var pollableNow = cachedPollable || ddcPollableMap(plan)
     var states = ddcStates
     var offChanged = false
     var learns = []
@@ -917,11 +991,23 @@ Item {
     return status
   }
 
+  readonly property bool ddcHasWatchWork: service.loaded
+    && (service.reconcilePending || (Model.hasMemory(service.memory) && service.ddcStateCount > 0))
+  readonly property int ddcEffectiveInterval: {
+    if (!ddcHasWatchWork) return 0
+    if (service.liveGlobalIdle) return 5000
+    if (service.ddcPollPace > 0) return Math.max(1000, service.ddcPollPace)
+    return service.reconcilePending ? 5000 : 0
+  }
+  onDdcEffectiveIntervalChanged: {
+    if (ddcEffectiveInterval <= 0) _stopIdleWorkers()
+  }
+
   Timer {
     id: ddcTimer
-    interval: Math.max(1000, Model.ddcPollInterval(service.ddcStates, 0, service.liveDpms, service.liveGlobalIdle) || 5000)
+    interval: Math.max(1000, service.ddcEffectiveInterval || 5000)
     repeat: true
-    running: true
+    running: service.ddcEffectiveInterval > 0
     onTriggered: {
       if (service.reconcilePending && !service.reconcileInFlight && !service.liveGlobalIdle
           && !service.confirming && !service.applyInFlight && !service.persistInFlight && !service.revertInFlight)
@@ -1028,11 +1114,12 @@ Item {
   }
 
   function pumpBrightness() {
-    // DDC/CI brightness and input reads share the monitor's I2C bus.
-    if (brightnessProc.running || brightnessQueue.length === 0
-        || ddcPollBusy || ddcPollProc.running
-        || scdcPollBusy || scdcPollProc.running) return
+    if (brightnessProc.running || brightnessQueue.length === 0) return
     var next = brightnessQueue[0]
+    // DDC/CI brightness and input reads share the monitor's I2C bus, whereas
+    // internal laptop backlights (eDP/LVDS/DSI) use /sys/class/backlight.
+    var isInternal = next && /^(eDP|LVDS|DSI)-/.test(String(next.name || ""))
+    if (!isInternal && (ddcPollBusy || scdcPollBusy)) return
     brightnessQueue = brightnessQueue.slice(1)
     activeBrightnessJob = next
     if (next.readOnly) {
@@ -1102,7 +1189,7 @@ Item {
   function setNightLight(enabled, kelvin, done) {
     var k = Math.max(1500, Math.min(6400, Math.round(Number(kelvin) || 4000)))
     var args = enabled ? ["nightlight", "on", String(k)] : ["nightlight", "off"]
-    run(args, null, function(code, data, stderr) {
+    var cb = function(code, data, stderr) {
       if (code === 0 && data && data.nightLight) {
         var actual = data.nightLight
         var prevK = k
@@ -1115,7 +1202,20 @@ Item {
         service.lastError = service.errorText(data, stderr)
       }
       if (done) done(code === 0, data, stderr)
-    })
+    }
+    // Coalesce queued nightlight slider updates so rapid drags never build a
+    // multi-second backlog of stale helper invocations.
+    for (var i = jobs.length - 1; i >= 0; i--) {
+      if (jobs[i] && jobs[i].args && jobs[i].args[0] === "nightlight" && !jobs[i].hasDone) {
+        var replaced = jobs.slice()
+        replaced[i] = { args: args, input: null, done: cb, hasDone: !!done }
+        jobs = replaced
+        pump()
+        return
+      }
+    }
+    jobs = jobs.concat([{ args: args, input: null, done: cb, hasDone: !!done }])
+    pump()
   }
 
   // Apply the setup's OS-wide text size after a reconcile or Apply commit,
@@ -1505,7 +1605,7 @@ Item {
   readonly property string overlayFont: bar ? bar.fontFamily : Style.font.family
 
   Variants {
-    model: Quickshell.screens
+    model: service.identifying ? Quickshell.screens : []
 
     PanelWindow {
       id: identifyWindow
@@ -1571,7 +1671,7 @@ Item {
   // Shown on every screen, so it can still be answered when the new mode
   // leaves one of them black.
   Variants {
-    model: Quickshell.screens
+    model: service.confirming ? Quickshell.screens : []
 
     PanelWindow {
       required property var modelData

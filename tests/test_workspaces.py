@@ -660,6 +660,7 @@ TestCase {
         property string position: "top"
         property int dockedPopupRadius: 8
         property string stateHome: "/tmp"
+        property int backgroundRevision: 0
         property var shell: null
     }
 
@@ -698,6 +699,17 @@ TestCase {
         preview.open = true
         preview.visible = true
         compare(preview.targetCaret, 156)
+    }
+
+    function test_wallpaper_reloads_when_background_revision_changes() {
+        var img = findChild(preview, "workspacePreviewWallpaper")
+        verify(img !== null)
+        compare(img.cache, false)
+        compare(String(img.source), "file:///tmp/omarchy/current/background")
+        fakeBar.backgroundRevision += 1
+        compare(String(img.source), "")
+        wait(0)
+        compare(String(img.source), "file:///tmp/omarchy/current/background")
     }
 }
 """

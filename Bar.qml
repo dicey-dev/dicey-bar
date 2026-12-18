@@ -681,7 +681,7 @@ Item {
   function attachDockedChromeToPanel(panel, isKeyboardPanel) {
     var card = findPanelCard(panel)
     var host = card ? card.parent : null
-    if (!card || !host) return
+    if (!card || !host) return false
     try {
       if (!hasNamedChild(host, "diceyDockedChrome")) {
         dockedChromeComponent.createObject(host, { panel: panel, card: card, barRef: root })
@@ -703,44 +703,46 @@ Item {
           dockedCollarComponent.createObject(host, { panel: panel, card: card, barRef: root })
         }
       }
+      return true
     } catch (e) {
+      return false
     }
   }
 
   function enhancePopoutMotion(node, depth, seen) {
-    if (!node || depth > 4) return
-    if (seen.indexOf(node) !== -1) return
+    if (!node || depth > 4) return false
+    if (seen.indexOf(node) !== -1) return false
     seen.push(node)
 
+    var attached = false
     try {
       // Full-screen KeyboardPanel surfaces get docked chrome, slide glide, and
       // the collar caret; tight PopupCard surfaces get docked chrome only so
       // nothing clips outside their PopupWindow bounds.
       if ("cardOrigin" in node && "growOrigin" in node && node.contentItem) {
-        attachDockedChromeToPanel(node, true)
-        return
+        return attachDockedChromeToPanel(node, true)
       }
       if ("triggerMode" in node && "borderSpec" in node && node.contentItem) {
-        attachDockedChromeToPanel(node, false)
-        return
+        return attachDockedChromeToPanel(node, false)
       }
-      if ("item" in node && node.item) enhancePopoutMotion(node.item, depth + 1, seen)
+      if ("item" in node && node.item && enhancePopoutMotion(node.item, depth + 1, seen)) attached = true
       var lists = [node.data, node.resources, node.children]
       for (var l = 0; l < lists.length; l++) {
         var list = lists[l]
         if (!list || typeof list.length !== "number") continue
         for (var i = 0; i < list.length; i++) {
-          enhancePopoutMotion(list[i], depth + 1, seen)
+          if (enhancePopoutMotion(list[i], depth + 1, seen)) attached = true
         }
       }
     } catch (e) {
     }
+    return attached
   }
 
   function activePopoutIslandRegion(window) {
     var owner = activePopout
-    var slots = moduleSlots
     if (!owner || !window) return ""
+    var slots = moduleSlots
     for (var i = 0; i < slots.length; i++) {
       var slot = slots[i]
       if (!slot || slot.activeItem !== owner) continue
@@ -772,6 +774,8 @@ Item {
     return null
   }
 
+  property var _enhancedPopouts: []
+
   function requestPopout(owner) {
     if (activePopout === owner) return
     if (activePopout) {
@@ -779,8 +783,12 @@ Item {
       else if ("close" in activePopout) activePopout.close()
     }
     activePopout = owner
-    if (owner) {
-      enhancePopoutMotion(owner, 0, [])
+    if (owner && _enhancedPopouts.indexOf(owner) === -1) {
+      if (enhancePopoutMotion(owner, 0, [])) {
+        var next = _enhancedPopouts.filter(function(item) { return !!item })
+        next.push(owner)
+        _enhancedPopouts = next
+      }
     }
   }
 
@@ -1344,9 +1352,11 @@ Item {
   }
 
   function moduleClickTargetAt(slot, localX, localY) {
+    var slotWin = slotWindow(slot)
     for (var i = clickTargets.length - 1; i >= 0; i--) {
       var target = clickTargets[i]
       if (!moduleTargetClickable(target)) continue
+      if (slotWin && targetWindow(target) !== slotWin) continue
 
       // Honors clipping: a folded tray drawer keeps its widgets laid out
       // under the icons beside it.
@@ -1461,11 +1471,16 @@ Item {
     }
   }
 
+  property int backgroundRevision: 0
+
   FileView {
     path: root.stateHome + "/omarchy/current"
     watchChanges: true
     printErrors: false
-    onFileChanged: root.scheduleTransparentForegroundRefresh()
+    onFileChanged: {
+      root.backgroundRevision = root.backgroundRevision + 1
+      if (root.requestedTransparent) root.scheduleTransparentForegroundRefresh()
+    }
   }
 
   function runProcess(process) {
@@ -1516,11 +1531,21 @@ Item {
     }
   }
 
-  Timer {
-    interval: 100
-    running: root.tooltipShown
-    repeat: true
-    onTriggered: if (!root.targetTooltipHovered(root.tooltipTarget)) root.hideTooltip(root.tooltipTarget)
+  Connections {
+    target: root.tooltipShown ? root.tooltipTarget : null
+    ignoreUnknownSignals: true
+    function onTooltipHoveredChanged() {
+      if (!root.targetTooltipHovered(root.tooltipTarget)) root.hideTooltip(root.tooltipTarget)
+    }
+    function onVisibleChanged() {
+      if (!root.targetTooltipHovered(root.tooltipTarget)) root.hideTooltip(root.tooltipTarget)
+    }
+    function onOpacityChanged() {
+      if (!root.targetTooltipHovered(root.tooltipTarget)) root.hideTooltip(root.tooltipTarget)
+    }
+    function onDestroyed() {
+      root.clearTooltip()
+    }
   }
 
   // Presence of the `bar-off` flag = bar hidden. Watching the parent toggles
@@ -1557,12 +1582,16 @@ Item {
     }
   }
 
+  // Compute fullscreen workspace IDs once per bar instead of scanning
+  // Hyprland.toplevels.values independently on every monitor's BarPanel.
+  readonly property var fullscreenWorkspaces: BarModel.fullscreenWorkspaceMap(Hyprland.toplevels.values)
+
   // Hyprland's window list does not follow fullscreen on its own, and each
   // BarPanel reads it to drop its input under a fullscreen window.
   Connections {
     target: Hyprland
     function onRawEvent(event) {
-      if (event && String(event.name) === "fullscreen") Hyprland.refreshToplevels()
+      if (event && event.name === "fullscreen") Hyprland.refreshToplevels()
     }
   }
 
@@ -1579,7 +1608,7 @@ Item {
   }
 
   Variants {
-    model: Quickshell.screens
+    model: root.barDragSource && root.barDragScreen ? [root.barDragScreen] : []
 
     delegate: Component {
       DragGhostPanel {
@@ -1592,7 +1621,7 @@ Item {
   }
 
   Variants {
-    model: Quickshell.screens
+    model: root.barMoveActive && root.barMoveScreen ? [root.barMoveScreen] : []
 
     delegate: Component {
       BarMoveGhostPanel {
@@ -1617,7 +1646,8 @@ Item {
     property var centerBeginZoneItem: null
     property var centerBoxZoneItem: null
     property var centerEndZoneItem: null
-    readonly property bool panelHasActivePopout: root.activePopoutIslandRegion(barWindow) !== ""
+    readonly property string activePopoutRegion: root.activePopoutIslandRegion(barWindow)
+    readonly property bool panelHasActivePopout: activePopoutRegion !== ""
     readonly property bool panelHasCenterFlankPopout: root.sameWindow(root.centerFlankOwnerWindow(root.activePopout), barWindow)
     readonly property bool widgetDragActive: root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)
 
@@ -1721,7 +1751,7 @@ Item {
     readonly property bool underFullscreen: {
       var monitor = Hyprland.monitorFor(screen)
       var workspace = monitor ? monitor.activeWorkspace : null
-      return !!workspace && BarModel.fullscreenOn(Hyprland.toplevels.values, workspace.id)
+      return !!workspace && !!root.fullscreenWorkspaces[workspace.id]
     }
 
     // Under a fullscreen window the bar takes no input. Hyprland 0.56 lifts
@@ -1852,7 +1882,7 @@ Item {
           textFormat: Text.PlainText
           id: tooltipLabel
           anchors.centerIn: parent
-          text: root.tooltipText
+          text: tooltipWindow.visible ? root.tooltipText : ""
           color: Commons.Color.tooltip.text
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
@@ -1869,7 +1899,7 @@ Item {
         id: horizontalBarRoot
         anchors.fill: parent
 
-        readonly property string activePopoutRegion: root.activePopoutIslandRegion(barWindow)
+        readonly property string activePopoutRegion: barWindow.activePopoutRegion
 
         // Use configured entries for island visibility. A child's effective
         // visible becomes false when this window unmaps; binding its parent
@@ -3039,19 +3069,33 @@ Item {
     readonly property bool qmlCustom: customType === "qml"
     readonly property bool commandCustom: customType === "command"
     readonly property bool registered: registryComponent !== null
-    readonly property var activeItem: {
-      if (registered) return registryLoader.item
-      if (qmlCustom) return qmlLoader.item
-      return componentLoader.item
-    }
+    readonly property var activeItem: moduleLoader.item
     readonly property bool hovered: moduleHover.hovered
     readonly property bool dragSource: root.barDragSource === slot
     readonly property bool panelOpen: root.activePopout === slot.activeItem
+    property bool panelChromeAlive: false
+    property bool hoverClickable: false
+    property var _lastInjectedItem: null
+    onPanelOpenChanged: {
+      if (panelOpen) {
+        panelChromeUnloadTimer.stop()
+        panelChromeAlive = true
+      } else if (panelChromeAlive) {
+        if (Style.duration(220) <= 0) panelChromeAlive = false
+        else panelChromeUnloadTimer.restart()
+      }
+    }
+    Timer {
+      id: panelChromeUnloadTimer
+      interval: Math.max(1, Style.duration(220))
+      onTriggered: if (!slot.panelOpen) slot.panelChromeAlive = false
+    }
     // Modules bigger than the mark they want (a text label in a padded slot,
     // a multi-line stack on a vertical bar) can say how long the open-panel
     // dot should be along the bar, so it tracks what the module paints
     // instead of a fraction of whatever slot it happens to fill.
     readonly property real panelIndicatorExtent: {
+      if (!panelChromeAlive) return 0
       var key = root.vertical ? "openPanelIndicatorHeight" : "openPanelIndicatorWidth"
       var hint = activeItem && key in activeItem ? activeItem[key] : undefined
       if (hint !== undefined && hint !== null && hint > 0) return Math.round(hint)
@@ -3063,57 +3107,52 @@ Item {
     height: implicitHeight
     z: modulePointer.dragging ? 100 : 0
 
+    function updateHoverClickable() {
+      if (!moduleHover.hovered) {
+        hoverClickable = false
+        return
+      }
+      var pt = moduleHover.point.position
+      hoverClickable = root.moduleClickTargetAt(slot, pt.x, pt.y) !== null
+    }
+
     Component.onCompleted: root.registerModuleSlot(slot)
     Component.onDestruction: {
       if (root.barDragSource === slot) root.clearBarDrag()
       root.unregisterModuleSlot(slot)
     }
 
-    HoverHandler { id: moduleHover }
-
-    BorderSurface {
-      visible: slot.dragSource
-      anchors.fill: parent
-      anchors.margins: Style.space(1)
-      color: root.transparent ? "transparent" : root.background
-      borderSpec: Border.flat(root.barForeground, 1)
-      radius: Math.min(Style.cornerRadius, height / 2)
-      opacity: root.transparent ? 0.22 : 0.32
+    HoverHandler {
+      id: moduleHover
+      onHoveredChanged: slot.updateHoverClickable()
+      onPointChanged: if (hovered) slot.updateHoverClickable()
     }
 
     Loader {
-      id: componentLoader
-      active: !slot.qmlCustom && !slot.registered
-      sourceComponent: slot.commandCustom ? customCommandModuleComponent : emptyModuleComponent
+      active: slot.dragSource
       anchors.fill: parent
-      opacity: slot.dragSource ? 0.22 : 1.0
-      onLoaded: {
-        slot.injectProps()
-        Qt.callLater(slot.injectProps)
+      sourceComponent: Component {
+        BorderSurface {
+          anchors.fill: parent
+          anchors.margins: Style.space(1)
+          color: root.transparent ? "transparent" : root.background
+          borderSpec: Border.flat(root.barForeground, 1)
+          radius: Math.min(Style.cornerRadius, height / 2)
+          opacity: root.transparent ? 0.22 : 0.32
+        }
       }
     }
 
     Loader {
-      id: registryLoader
-      active: slot.registered
-      sourceComponent: slot.registered ? slot.registryComponent : null
-      anchors.fill: parent
-      opacity: slot.dragSource ? 0.22 : 1.0
-      onLoaded: {
-        slot.injectProps()
-        Qt.callLater(slot.injectProps)
-      }
-    }
-
-    Loader {
-      id: qmlLoader
-      active: slot.qmlCustom
+      id: moduleLoader
+      active: true
+      sourceComponent: slot.qmlCustom ? null : (slot.registered ? slot.registryComponent : (slot.commandCustom ? customCommandModuleComponent : emptyModuleComponent))
       source: slot.qmlCustom ? root.customModuleSource(slot.entry) : ""
       anchors.fill: parent
       opacity: slot.dragSource ? 0.22 : 1.0
       onLoaded: {
+        slot._lastInjectedItem = item
         slot.injectProps()
-        Qt.callLater(slot.injectProps)
       }
     }
 
@@ -3147,97 +3186,131 @@ Item {
       value: slot
     }
 
-    // Soft upward spotlight illuminating the clicked icon above its active rail.
-    Rectangle {
+    // Lazy-load the open-panel spotlight (behind icon, z: -1) and glowing rail
+    // (above icon, z: 50) so idle slots do not hold a gradient Rectangle,
+    // RectangularShadow, and three Behaviors each.
+    Loader {
+      id: openPanelSpotlightLoader
       anchors.fill: parent
-      anchors.margins: Style.space(2)
-      radius: Style.space(4)
-      opacity: slot.panelOpen && !slot.dragSource ? 1 : 0
-      visible: opacity > 0
       z: -1
-      gradient: Gradient {
-        GradientStop {
-          position: 0.0
-          color: root.position === "bottom"
-            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
-            : "transparent"
-        }
-        GradientStop {
-          position: 1.0
-          color: root.position === "bottom"
-            ? "transparent"
-            : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
-        }
-      }
+      active: slot.panelChromeAlive
+      sourceComponent: openPanelSpotlightComponent
+    }
 
-      Behavior on opacity {
-        NumberAnimation {
-          duration: Style.duration(200)
-          easing.type: Easing.Bezier
-          easing.bezierCurve: Style.easeOut
+    Component {
+      id: openPanelSpotlightComponent
+      // Soft upward spotlight illuminating the clicked icon above its active rail.
+      Rectangle {
+        id: spotlightRect
+        property bool mounted: false
+        Component.onCompleted: Qt.callLater(function() { mounted = true })
+        anchors.fill: parent
+        anchors.margins: Style.space(2)
+        radius: Style.space(4)
+        opacity: mounted && slot.panelOpen && !slot.dragSource ? 1 : 0
+        visible: opacity > 0
+        gradient: Gradient {
+          GradientStop {
+            position: 0.0
+            color: root.position === "bottom"
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+              : "transparent"
+          }
+          GradientStop {
+            position: 1.0
+            color: root.position === "bottom"
+              ? "transparent"
+              : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          }
+        }
+
+        Behavior on opacity {
+          NumberAnimation {
+            duration: Style.duration(200)
+            easing.type: Easing.Bezier
+            easing.bezierCurve: Style.easeOut
+          }
         }
       }
     }
 
-    Rectangle {
-      id: openPanelIndicator
-
-      readonly property int inset: Style.space(2)
-      // A multi-target widget can point at the particular tile being previewed.
-      property real offset: slot.activeItem && "openPanelIndicatorOffset" in slot.activeItem
-        ? slot.activeItem.openPanelIndicatorOffset : 0
-      Behavior on offset {
-        enabled: openPanelIndicator.opacity > 0
-        NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic }
-      }
-      property real revealScale: slot.panelOpen && !slot.dragSource ? 1 : 0.35
-
-      visible: opacity > 0
-      opacity: slot.panelOpen && !slot.dragSource ? 0.95 : 0
-      color: Commons.Color.accent
-      radius: Math.min(width, height) / 2
-      width: root.vertical ? Style.space(2) : slot.panelIndicatorExtent
-      height: root.vertical ? slot.panelIndicatorExtent : Style.space(2)
-      // The mark sits on the module's inner edge — the one facing the
-      // desktop — so it underlines a top bar, overlines a bottom one, and
-      // points inward from a left or right one. It reads as pointing at the
-      // panel that opens on that side.
-      x: root.vertical
-        ? (root.position === "left" ? parent.width - width - inset : inset)
-        : Math.round((parent.width - width) / 2 + offset)
-      y: root.vertical
-        ? Math.round((parent.height - height) / 2 + offset)
-        : (root.position === "top" ? parent.height - height - inset : inset)
+    Loader {
+      id: openPanelIndicatorLoader
+      anchors.fill: parent
       z: 50
-      transform: Scale {
-        origin.x: openPanelIndicator.width / 2
-        origin.y: openPanelIndicator.height / 2
-        xScale: root.vertical ? 1 : openPanelIndicator.revealScale
-        yScale: root.vertical ? openPanelIndicator.revealScale : 1
-      }
+      active: slot.panelChromeAlive
+      sourceComponent: openPanelIndicatorComponent
+    }
 
-      RectangularShadow {
+    Component {
+      id: openPanelIndicatorComponent
+      Item {
+        id: indicatorHost
+        property bool mounted: false
+        Component.onCompleted: Qt.callLater(function() { mounted = true })
         anchors.fill: parent
-        radius: parent.radius
-        blur: Style.space(10)
-        spread: Style.space(1)
-        color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.72)
-        z: -1
-      }
 
-      Behavior on opacity {
-        NumberAnimation {
-          duration: Style.duration(180)
-          easing.type: Easing.Bezier
-          easing.bezierCurve: Style.easeOut
-        }
-      }
+        Rectangle {
+          id: openPanelIndicator
 
-      Behavior on revealScale {
-        NumberAnimation {
-          duration: Style.duration(200)
-          easing.type: Easing.Bezier
-          easing.bezierCurve: Style.easeOut
+          readonly property int inset: Style.space(2)
+          readonly property bool openNow: indicatorHost.mounted && slot.panelOpen && !slot.dragSource
+          // A multi-target widget can point at the particular tile being previewed.
+          property real offset: slot.activeItem && "openPanelIndicatorOffset" in slot.activeItem
+            ? slot.activeItem.openPanelIndicatorOffset : 0
+          Behavior on offset {
+            enabled: openPanelIndicator.opacity > 0
+            NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic }
+          }
+          property real revealScale: openNow ? 1 : 0.35
+
+          visible: opacity > 0
+          opacity: openNow ? 0.95 : 0
+          color: Commons.Color.accent
+          radius: Math.min(width, height) / 2
+          width: root.vertical ? Style.space(2) : slot.panelIndicatorExtent
+          height: root.vertical ? slot.panelIndicatorExtent : Style.space(2)
+          // The mark sits on the module's inner edge — the one facing the
+          // desktop — so it underlines a top bar, overlines a bottom one, and
+          // points inward from a left or right one. It reads as pointing at the
+          // panel that opens on that side.
+          x: root.vertical
+            ? (root.position === "left" ? parent.width - width - inset : inset)
+            : Math.round((parent.width - width) / 2 + offset)
+          y: root.vertical
+            ? Math.round((parent.height - height) / 2 + offset)
+            : (root.position === "top" ? parent.height - height - inset : inset)
+          transform: Scale {
+            origin.x: openPanelIndicator.width / 2
+            origin.y: openPanelIndicator.height / 2
+            xScale: root.vertical ? 1 : openPanelIndicator.revealScale
+            yScale: root.vertical ? openPanelIndicator.revealScale : 1
+          }
+
+          RectangularShadow {
+            anchors.fill: parent
+            radius: parent.radius
+            blur: Style.space(10)
+            spread: Style.space(1)
+            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.72)
+            z: -1
+          }
+
+          Behavior on opacity {
+            NumberAnimation {
+              duration: Style.duration(180)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
+
+          Behavior on revealScale {
+            NumberAnimation {
+              duration: Style.duration(200)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
         }
       }
     }
@@ -3256,7 +3329,7 @@ Item {
       acceptedButtons: Qt.LeftButton
       enabled: slot.visible && slot.width > 0 && slot.height > 0
       propagateComposedEvents: true
-      cursorShape: root.moduleClickTargetAt(slot, mouseX, mouseY) ? Qt.PointingHandCursor : Qt.ArrowCursor
+      cursorShape: slot.hoverClickable ? Qt.PointingHandCursor : Qt.ArrowCursor
       // Do not assign drag.target here: ModuleSlot is owned by Row/Column
       // positioners, and mutating slot.x/slot.y can leave stale offsets that
       // make neighboring modules overlap after a small aborted drag.
@@ -3350,7 +3423,12 @@ Item {
       }
     }
 
-    onActiveItemChanged: Qt.callLater(injectProps)
+    onActiveItemChanged: {
+      if (activeItem && activeItem !== _lastInjectedItem) {
+        _lastInjectedItem = activeItem
+        Qt.callLater(injectProps)
+      }
+    }
     onModuleSettingsChanged: injectProps()
     onFixedEdgeChanged: injectProps()
     onInTraySectionChanged: injectProps()
@@ -3420,7 +3498,7 @@ Item {
 
     Process {
       id: customProc
-      command: ["bash", "-lc", String(customRoot.setting("exec", ""))]
+      command: ["bash", "-c", String(customRoot.setting("exec", ""))]
       stdout: StdioCollector {
         waitForEnd: true
         onStreamFinished: customRoot.update(text)
@@ -3429,7 +3507,7 @@ Item {
 
     Timer {
       interval: Math.max(1, Number(customRoot.setting("interval", 5))) * 1000
-      running: String(customRoot.setting("exec", "")) !== ""
+      running: !root.barHidden && String(customRoot.setting("exec", "")) !== ""
       repeat: true
       triggeredOnStart: true
       onTriggered: root.runProcess(customProc)

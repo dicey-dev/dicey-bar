@@ -1767,6 +1767,42 @@ class PersistTest(unittest.TestCase):
                     ctl.fcntl.flock(ext, ctl.fcntl.LOCK_EX | ctl.fcntl.LOCK_NB)
                     self.assertEqual(ctl._try_lock("3"), "busy")
 
+    def test_ddc_worker_handles_multiple_requests_errors_and_quit(self):
+        import io
+        requests = "\n".join([
+            json.dumps({"id": 1, "args": ["HDMI-A-1@scdc"]}),
+            "not json",
+            json.dumps({"id": 2, "args": []}),
+            json.dumps({"cmd": "quit"}),
+        ]) + "\n"
+        out = io.StringIO()
+        fake_res = {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": {"HDMI-A-1": True}, "readings": {}, "suspendMs": 0}
+        with mock.patch.object(ctl.sys, "stdin", io.StringIO(requests)), \
+                mock.patch.object(ctl.sys, "stdout", out), \
+                mock.patch.object(ctl, "ddc_read", return_value=fake_res) as reader:
+            rc = ctl.main(["ddc-worker"])
+        self.assertEqual(rc, 0)
+        lines = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["id"], 1)
+        self.assertEqual(lines[0]["code"], 0)
+        self.assertEqual(lines[0]["data"], fake_res)
+        self.assertEqual(lines[1]["code"], 1)
+        self.assertFalse(lines[1]["data"]["ok"])
+        self.assertEqual(lines[2]["id"], 2)
+        self.assertEqual(lines[2]["code"], 0)
+        self.assertEqual(reader.call_count, 2)
+
+    def test_scdc_only_ddc_read_skips_ddcutil_path_lookup(self):
+        live = [{"name": "HDMI-A-1", "disabled": False, "dpmsStatus": True}]
+        with mock.patch.object(ctl, "live_dpms_snapshot", return_value=live), \
+                mock.patch.object(ctl, "sysfs_bus", return_value="3"), \
+                mock.patch.object(ctl, "read_scdc_status", return_value={"status": "ok", "signal": "scdc", "scdc": "locked"}), \
+                mock.patch.object(ctl.shutil, "which") as which_fn:
+            res = ctl.ddc_read(["HDMI-A-1@scdc"])
+        self.assertEqual(res["readings"]["HDMI-A-1"]["scdc"], "locked")
+        which_fn.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

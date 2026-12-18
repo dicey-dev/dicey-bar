@@ -377,6 +377,20 @@ function fullscreenOn(toplevels, workspaceId) {
   return false
 }
 
+// Map of workspaceId -> true for every workspace holding a real fullscreen
+// window, computed once per bar instead of scanning toplevels per monitor.
+function fullscreenWorkspaceMap(toplevels) {
+  var out = {}
+  var list = toplevels || []
+  for (var i = 0; i < list.length; i++) {
+    var toplevel = list[i]
+    if (!toplevel || !toplevel.workspace) continue
+    var ipc = toplevel.lastIpcObject
+    if (ipc && (Number(ipc.fullscreen) & 2) !== 0) out[toplevel.workspace.id] = true
+  }
+  return out
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     isDrawnSlot: isDrawnSlot,
@@ -395,6 +409,7 @@ if (typeof module !== "undefined") {
     navigationRegions: navigationRegions,
     centerIsland: centerIsland,
     fullscreenOn: fullscreenOn,
+    fullscreenWorkspaceMap: fullscreenWorkspaceMap,
     inlineSettingsDelta: inlineSettingsDelta,
     expandPath: expandPath,
     customModuleSafeName: customModuleSafeName,

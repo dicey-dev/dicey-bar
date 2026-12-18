@@ -38,11 +38,11 @@ import contextlib
 import ctypes
 import errno
 import fcntl
-import glob
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -946,7 +946,19 @@ def edid_hdr_capable(edid: bytes) -> bool:
 def connector_paths(name: str) -> list:
     if not CONNECTOR_RE.fullmatch(name or ""):
         return []
-    return sorted(glob.glob(str(sysfs_drm_root() / f"card*-{name}")))
+    root = sysfs_drm_root()
+    suffix = f"-{name}"
+    matches = []
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                ename = entry.name
+                if ename.startswith("card") and ename.endswith(suffix):
+                    matches.append(entry.path)
+    except OSError:
+        return []
+    matches.sort()
+    return matches
 
 
 def hdr_capable(name: str) -> bool:
@@ -961,7 +973,25 @@ def hdr_capable(name: str) -> bool:
 
 
 def lid_closed() -> bool:
-    # Prefer Omarchy's own lid detector (handles ACPI + logind/Apple Silicon).
+    # Fast path: match omarchy-hw-laptop-closed's ACPI check without spawning bash.
+    acpi_dir = os.environ.get("OMARCHY_ACPI_LID_PATH") or "/proc/acpi/button/lid"
+    acpi_found = False
+    try:
+        with os.scandir(acpi_dir) as entries:
+            for entry in entries:
+                state_path = os.path.join(entry.path, "state")
+                try:
+                    with open(state_path, encoding="utf-8", errors="ignore") as f:
+                        acpi_found = True
+                        if "closed" in f.read():
+                            return True
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    if acpi_found:
+        return False
+    # Fallback for non-ACPI lids (e.g. Apple Silicon SMC via logind).
     helper = shutil.which("omarchy-hw-laptop-closed")
     if helper:
         try:
@@ -969,16 +999,36 @@ def lid_closed() -> bool:
             return result.returncode == 0
         except (OSError, subprocess.SubprocessError):
             pass
-    for path in glob.glob("/proc/acpi/button/lid/*/state"):
-        try:
-            if "closed" in Path(path).read_text():
-                return True
-        except OSError:
-            pass
     return False
 
 
+def _hyprland_socket_path():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
+        return None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rt, "hypr", sig, ".socket.sock")
+
+
 def hyprctl_json(*args):
+    sock_path = _hyprland_socket_path()
+    if sock_path:
+        try:
+            payload = ("j/" + " ".join(str(a) for a in args)).encode("utf-8")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(HYPRCTL_TIMEOUT)
+                sock.connect(sock_path)
+                sock.sendall(payload)
+                chunks = []
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            if chunks:
+                return json.loads(b"".join(chunks).decode("utf-8"))
+        except (OSError, ValueError):
+            pass
     result = subprocess.run(["hyprctl", "-j", *args], capture_output=True, text=True,
                             timeout=HYPRCTL_TIMEOUT, check=True)
     return json.loads(result.stdout)
@@ -1126,15 +1176,17 @@ def some_display_lit(live: list, lid_is_closed: bool, *, require_dpms: bool = Tr
                for m in live)
 
 
-def _verify_some_display_enabled(outputs: list) -> list:
+def _verify_some_display_enabled(outputs: list, *, live=None, lid_is_closed=None) -> list:
     """Confirm at least one real connected, DPMS-on display remained lit after apply."""
-    try:
-        live = connected_monitors()
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+    if live is None:
+        try:
+            live = connected_monitors()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
     if not live:
         return []
-    lid_is_closed = lid_closed()
+    if lid_is_closed is None:
+        lid_is_closed = lid_closed()
     if some_display_lit(live, lid_is_closed):
         return []
     # If the whole desktop entered global DPMS idle during apply while at least
@@ -1212,16 +1264,26 @@ def _unmirror_pre_disable_lua(outputs: list, live: list, lid_is_closed: bool = F
     return "\n".join(f"hl.monitor({{ output = {lua_string(n)}, disabled = true }})" for n in unmirroring)
 
 
-def apply(outputs: list) -> dict:
+def apply(outputs: list, *, pre_live=None, lid_is_closed=None) -> dict:
     lua = live_lua(outputs)
     errors = []
     if lua:
         _record_runtime_parks(outputs, post_success=False)
-        try:
-            pre_live = connected_monitors()
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pre_live = []
-        pre_lua = _unmirror_pre_disable_lua(outputs, pre_live, lid_closed())
+        if pre_live is None:
+            try:
+                pre_live = connected_monitors()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pre_live = []
+        has_mirrored = any(
+            m.get("name") and not m.get("disabled") and _live_mirror_of(m)
+            for m in pre_live
+        )
+        if has_mirrored:
+            if lid_is_closed is None:
+                lid_is_closed = lid_closed()
+            pre_lua = _unmirror_pre_disable_lua(outputs, pre_live, lid_is_closed)
+        else:
+            pre_lua = ""
         if pre_lua:
             try:
                 pre_result = subprocess.run(["hyprctl", "eval", pre_lua], capture_output=True, text=True,
@@ -1328,8 +1390,9 @@ def revert(plan: list) -> dict:
     current = connected_monitors()
     if not current:
         return {"ok": True, "errors": [], "fallbacks": []}
-    safe = safe_revert_plan(plan if isinstance(plan, list) else [], current, lid_closed())
-    return apply(safe)
+    lid = lid_closed()
+    safe = safe_revert_plan(plan if isinstance(plan, list) else [], current, lid)
+    return apply(safe, pre_live=current, lid_is_closed=lid)
 
 
 def fallbacks(outputs: list) -> list:
@@ -1822,7 +1885,14 @@ def ddc_read(specs: list, *, detect=(), echo_check=()) -> dict:
     scdc_unlocked = {}
     hdcp_seen = set()
     pending = []
-    has_ddcutil = shutil.which("ddcutil") is not None
+    has_ddcutil = None
+
+    def _has_ddcutil():
+        nonlocal has_ddcutil
+        if has_ddcutil is None:
+            has_ddcutil = shutil.which("ddcutil") is not None
+        return has_ddcutil
+
     for name, hint, mode in parsed:
         if dpms.get(name) is False:
             readings[name] = {"status": "dpms_off"}
@@ -1857,7 +1927,7 @@ def ddc_read(specs: list, *, detect=(), echo_check=()) -> dict:
             if reading["status"] == "busy" or reading.get("scdc") == "locked":
                 readings[name] = reading
                 continue
-            if not has_ddcutil:
+            if not _has_ddcutil():
                 # No ddcutil: an SCDC sink is still watched through SCDC alone.
                 # No SCDC sink, or no /dev/i2c node at all (i2c-dev, which
                 # ddcutil sets up, is not loaded): this needs ddcutil.
@@ -1870,7 +1940,13 @@ def ddc_read(specs: list, *, detect=(), echo_check=()) -> dict:
                 scdc_unlocked[name] = reading
         pending.append((name, hint, mode))
     names = [name for name, _, _ in pending]
-    if not has_ddcutil:
+    if not names:
+        suspend_after = suspend_clock_ms()
+        if suspend_after - suspend_before >= 500:
+            readings = {}
+        return {"ok": True, "dpmsKnown": True, "globalIdle": False, "dpms": dpms, "dpmsAtMs": dpms_at_ms,
+                "readings": readings, "suspendMs": suspend_after}
+    if not _has_ddcutil():
         readings.update({n: {"status": "no_tool"} for n in names})
         suspend_after = suspend_clock_ms()
         if suspend_after - suspend_before >= 500:
@@ -2166,11 +2242,42 @@ def read_stdin_json():
     return json.loads(sys.stdin.read() or "null")
 
 
+def run_ddc_worker() -> int:
+    """Persistent line-delimited JSON worker for `ddc-read` so steady-state
+    2s/5s polling avoids spawning a new Python interpreter on every tick."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("worker request must be an object")
+            req_id = req.get("id")
+            if req.get("cmd") == "quit":
+                return 0
+            args = req.get("args")
+            if not isinstance(args, list):
+                args = []
+            specs, detect, echo = parse_ddc_read_args([str(a) for a in args])
+            result = ddc_read(specs, detect=detect, echo_check=echo)
+            code = 0 if result.get("ok", True) is not False else 1
+            out = {"id": req_id, "code": code, "data": result}
+        except (ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
+            out = {"id": req_id, "code": 1, "data": {"ok": False, "errors": [str(error)]}}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
 def main(argv: list) -> int:
     if not argv:
         print(__doc__.strip(), file=sys.stderr)
         return 2
     command = argv[0]
+    if command == "ddc-worker":
+        return run_ddc_worker()
     try:
         if command == "state":
             result = state()

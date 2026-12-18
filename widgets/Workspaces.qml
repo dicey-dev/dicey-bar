@@ -74,13 +74,18 @@ BarWidget {
     return active > 0 ? root.blockOf(active) : 0
   }
 
-  function workspaceById(id) {
+  readonly property var workspaceMap: {
     var values = Hyprland.workspaces.values
+    var map = {}
     for (var i = 0; i < values.length; i++) {
-      if (values[i].id === id) return values[i]
+      var ws = values[i]
+      if (ws) map[ws.id] = ws
     }
+    return map
+  }
 
-    return null
+  function workspaceById(id) {
+    return root.workspaceMap[id] || null
   }
 
   // The monitor's ten own workspaces, then any visiting from an unplugged
@@ -97,7 +102,8 @@ BarWidget {
   readonly property var ids: workspaceIds()
 
   function dispatch(expression) {
-    if (root.bar) root.bar.run("hyprctl dispatch " + Util.shellQuote(expression))
+    if (typeof Hyprland.dispatch === "function") Hyprland.dispatch(expression)
+    else if (root.bar) root.bar.run("hyprctl dispatch " + Util.shellQuote(expression))
   }
 
   function focusWorkspace(id) {
@@ -126,10 +132,10 @@ BarWidget {
     if (target !== ids[index]) {
       root.focusWorkspace(target)
       if (root.canPreview) {
-        Hyprland.refreshToplevels()
+        if (root.previewOpen) Hyprland.refreshToplevels()
         showPreview(target)
       }
-    } else if (preview.open && root.canPreview) {
+    } else if (root.previewOpen && root.canPreview) {
       showPreview(target)
     }
   }
@@ -156,8 +162,9 @@ BarWidget {
       // between monitors switches the others, so ask Hyprland for the truth.
       // A workspace that changes number is only learned by asking too. Every
       // bar shares what Hyprland answers, so one asks after a plain switch.
-      var switched = name === "workspacev2" && root.monitor !== null && root.monitor.focused
-      if (switched || name === "moveworkspacev2" || name === "changeworkspaceid") {
+      var isFocused = root.monitor !== null && root.monitor.focused
+      var switched = name === "workspacev2" && isFocused
+      if (switched || (isFocused && (name === "moveworkspacev2" || name === "changeworkspaceid"))) {
         Hyprland.refreshMonitors()
         Hyprland.refreshWorkspaces()
       }
@@ -175,10 +182,12 @@ BarWidget {
   implicitWidth: grid.implicitWidth + trailingGap
   implicitHeight: grid.implicitHeight
 
-  // Share one passive popup across the row. Only the first tile needs a
-  // dwell, and the grace period bridges both tile gaps and the trip to the card.
+  // Share one passive popup across the row, lazy-loaded on first preview so
+  // monitors where workspaces are never hovered allocate zero popup chrome.
   property Item hoveredTile: null
   property int previewId: 0
+  property bool previewOpen: false
+  property bool previewRequested: false
   readonly property int openPanelIndicatorWidth: metrics.tileWidth
   readonly property int openPanelIndicatorHeight: metrics.tileHeight
   readonly property real openPanelIndicatorOffset: {
@@ -189,21 +198,40 @@ BarWidget {
   readonly property bool canPreview: visible && !underFullscreen && setting("preview", true) !== false
     && !!bar && !bar.barHidden && !bar.barDragSource && (!bar.activePopout || bar.activePopout === root)
 
+  // Shared font metrics across all tiles (2 objects instead of 10 per monitor),
+  // avoiding per-switch glyph bounding-box recalculations.
+  readonly property string tileFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+  FontMetrics {
+    id: numeralMetricsMedium
+    font.family: root.tileFontFamily
+    font.pixelSize: Style.font.body
+    font.weight: Font.Medium
+  }
+  FontMetrics {
+    id: numeralMetricsBold
+    font.family: root.tileFontFamily
+    font.pixelSize: Style.font.body
+    font.weight: Font.Bold
+  }
+  readonly property real numeralOffsetMedium: (numeralMetricsMedium.descent - numeralMetricsMedium.ascent + numeralMetricsMedium.tightBoundingRect("0").height) / 2
+  readonly property real numeralOffsetBold: (numeralMetricsBold.descent - numeralMetricsBold.ascent + numeralMetricsBold.tightBoundingRect("0").height) / 2
+
   function close() {
     dwell.stop()
-    preview.open = false
+    previewOpen = false
   }
 
   function showPreview(id) {
     if (!(id > 0) || !canPreview) return
     dwell.stop()
-    if (!preview.open) {
+    if (!previewOpen) {
       // Resize and layout changes don't always send updated geometry.
       Hyprland.refreshToplevels()
       Hyprland.refreshWorkspaces()
     }
     previewId = id
-    preview.open = true
+    previewRequested = true
+    previewOpen = true
   }
 
   function previewTile(tile) {
@@ -216,7 +244,7 @@ BarWidget {
   onHoveredTileChanged: {
     dwell.stop()
     if (!hoveredTile) return
-    if (preview.open) previewTile(hoveredTile)
+    if (previewOpen) previewTile(hoveredTile)
     else dwell.start()
   }
 
@@ -228,21 +256,28 @@ BarWidget {
 
   Timer {
     interval: 180
-    running: preview.open && !root.hoveredTile && !preview.containsMouse
+    running: root.previewOpen && !root.hoveredTile && !(previewLoader.item && previewLoader.item.containsMouse)
     onTriggered: root.close()
   }
 
-  WorkspacePreview {
-    id: preview
-    anchorItem: root
-    targetTile: tiles.itemAt(root.ids.indexOf(root.previewId))
-    bar: root.bar
-    owner: root
-    workspace: visible ? root.workspaceById(root.previewId) : null
-    number: Model.label(root.previewId, root.slots)
-    onChosen: {
-      if (root.previewId > 0 && root.previewId !== root.activeWorkspaceId()) root.focusWorkspace(root.previewId)
-      root.close()
+  Loader {
+    id: previewLoader
+    active: root.previewRequested
+    sourceComponent: Component {
+      WorkspacePreview {
+        id: preview
+        open: root.previewOpen
+        anchorItem: root
+        targetTile: tiles.itemAt(root.ids.indexOf(root.previewId))
+        bar: root.bar
+        owner: root
+        workspace: visible ? root.workspaceById(root.previewId) : null
+        number: Model.label(root.previewId, root.slots)
+        onChosen: {
+          if (root.previewId > 0 && root.previewId !== root.activeWorkspaceId()) root.focusWorkspace(root.previewId)
+          root.close()
+        }
+      }
     }
   }
 
@@ -311,7 +346,7 @@ BarWidget {
             anchors.centerIn: parent
             // Center the figure height rather than the line box, which keeps
             // room for descenders and would sit the digit high in the tile.
-            anchors.verticalCenterOffset: (numeralMetrics.descent - numeralMetrics.ascent + numeralMetrics.tightBoundingRect("0").height) / 2
+            anchors.verticalCenterOffset: tileButton.tileStyle.bold ? root.numeralOffsetBold : root.numeralOffsetMedium
             text: tileButton.text
             color: tileButton.tileStyle.textColor
             font.family: tileButton.fontFamily
@@ -325,11 +360,6 @@ BarWidget {
               enabled: root.colorAnimationEnabled
               ColorAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
             }
-          }
-
-          FontMetrics {
-            id: numeralMetrics
-            font: numeral.font
           }
         }
       }
