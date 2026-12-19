@@ -562,26 +562,28 @@ Item {
     return proc.running
   }
 
-  function _stopIdleWorkers() {
-    if (scdcPollProc.running && !scdcPollBusy) {
-      try { scdcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
-      scdcPollProc.running = false
-    }
-    if (ddcPollProc.running && !ddcPollBusy) {
-      try { ddcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
-      ddcPollProc.running = false
-    }
+  function _stopWorker(proc) {
+    if (!proc.running) return
+    try { proc.write('{"cmd":"quit"}\n') } catch (e) {}
+    proc.running = false
+  }
+
+  // A monitor can settle onto SCDC while the original DDC worker remains
+  // resident. Allow three slow poll intervals before retiring either worker.
+  Timer {
+    interval: 45000
+    running: ddcPollProc.running && !service.ddcPollBusy
+    onTriggered: service._stopWorker(ddcPollProc)
+  }
+  Timer {
+    interval: 45000
+    running: scdcPollProc.running && !service.scdcPollBusy
+    onTriggered: service._stopWorker(scdcPollProc)
   }
 
   Component.onDestruction: {
-    if (scdcPollProc.running) {
-      try { scdcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
-      scdcPollProc.running = false
-    }
-    if (ddcPollProc.running) {
-      try { ddcPollProc.write('{"cmd":"quit"}\n') } catch (e) {}
-      ddcPollProc.running = false
-    }
+    _stopWorker(scdcPollProc)
+    _stopWorker(ddcPollProc)
   }
 
   function startScdcPoll(targets, now) {
@@ -1000,7 +1002,9 @@ Item {
     return service.reconcilePending ? 5000 : 0
   }
   onDdcEffectiveIntervalChanged: {
-    if (ddcEffectiveInterval <= 0) _stopIdleWorkers()
+    if (ddcEffectiveInterval > 0) return
+    if (!scdcPollBusy) _stopWorker(scdcPollProc)
+    if (!ddcPollBusy) _stopWorker(ddcPollProc)
   }
 
   Timer {

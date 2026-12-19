@@ -56,6 +56,7 @@ STUB_MODULES = {
         var launched = command
         FakeCommands.started.push(launched)
         started()
+        if (launched[3] === "ddc-worker") return
         if (launched[0] !== "python3") {
             running = false
             exited(0)
@@ -122,6 +123,18 @@ TestCase {
         return commands("omarchy-brightness-display").filter(function(args) {
             return !(args.length === 3 && args[1] === "--monitor")
         })
+    }
+
+    function test_workers_expire_independently() {
+        var service = createTemporaryObject(displayService, this)
+        service.startDdcPoll([], Date.now())
+        service.startScdcPoll([], Date.now())
+        tryVerify(function() { return commands("python3").filter(a => a[3] === "ddc-worker").length === 2 })
+        service._handleWorkerLine(JSON.stringify({id: service.ddcPollReqId, code: 1}), false)
+        wait(200)
+        verify(service.scdcPollBusy)
+        service.startDdcPoll([], Date.now())
+        tryVerify(function() { return commands("python3").filter(a => a[3] === "ddc-worker").length === 3 }, 500)
     }
 
     function test_attach_tv_data() {
@@ -252,6 +265,7 @@ class DisplayServiceTest(unittest.TestCase):
             raw_service = (DISPLAYS / "DisplayService.qml").read_text()
             stripped, count = WLR_ATTACHED_RE.subn("", raw_service)
             self.assertGreater(count, 0, "Expected WlrLayershell properties in DisplayService.qml")
+            stripped = stripped.replace("interval: 45000", "interval: 50")
             model_uri = (DISPLAYS / "DisplayModel.js").as_uri()
             stripped = stripped.replace('import "DisplayModel.js" as Model', f'import "{model_uri}" as Model', 1)
             (staged / "DisplayService.qml").write_text(stripped)
