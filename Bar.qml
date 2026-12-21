@@ -933,7 +933,6 @@ Item {
   }
 
   onBarConfigChanged: {
-    _backdropBlurOverride = undefined
     applyBarConfig()
   }
 
@@ -2315,30 +2314,11 @@ Item {
   readonly property bool islandEnabled: !(Util.isPlainObject(barConfig) && barConfig.notificationIsland === false)
   readonly property bool notificationShortcutsEnabled: islandEnabled
     && !(Util.isPlainObject(barConfig) && barConfig.notificationShortcuts === false)
-  property var _backdropBlurOverride: undefined
-  readonly property bool notificationBackdropBlur: _backdropBlurOverride !== undefined
-    ? !!_backdropBlurOverride
-    : !!(Util.isPlainObject(barConfig) && barConfig.notificationBackdropBlur === true)
   readonly property var notificationService: notificationInbox.activeService
   readonly property bool islandDnd: notificationInbox.doNotDisturb
   readonly property int islandInboxCount: notificationInbox.count
   readonly property int islandUnseenCount: notificationInbox.unseenCount
   readonly property bool islandHasCriticalUnseen: notificationInbox.hasCriticalUnseen
-
-  function setNotificationBackdropBlur(enabled) {
-    let next = !!enabled
-    _backdropBlurOverride = next
-    if (root.shell && typeof root.shell.mutateShellConfig === "function") {
-      root.shell.mutateShellConfig(function(config) {
-        if (!Util.isPlainObject(config.bar)) config.bar = {}
-        config.bar.notificationBackdropBlur = next
-      })
-    }
-  }
-
-  function toggleNotificationBackdropBlur() {
-    setNotificationBackdropBlur(!notificationBackdropBlur)
-  }
 
   function openNotificationPanel(source, targetScreen) {
     notificationController.openPanel(source, targetScreen, 0, 0, 0)
@@ -2379,7 +2359,7 @@ Item {
   Notifications.NotificationPlatform {
     id: notificationPlatform
     bar: root
-    blurLeaseWanted: notificationController.panelMounted && root.notificationBackdropBlur
+    blurLeaseWanted: notificationController.panelMounted
     onToggleRequested: function(source) { notificationController.togglePanel(source, null) }
   }
 

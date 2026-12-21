@@ -84,17 +84,15 @@ widget plugins rather than from Dicey Bar itself.
   when a notification arrives, indicating total waiting notifications whenever
   more than one sits in your inbox. At rest, a feathered Meniscus edge highlight
   and borderless inline count show unseen vs. seen volume inside the bar height.
-  Open the unified, uniform-thickness scrollable waterfall anytime via
-  `SUPER+CTRL+,`, `SUPER+N` (shown in `SUPER+K`), `4-finger swipe up`,
-  two-finger scroll down on the clock, clicking the count, or expanding a
-  stacked toast; repeated messages from one app group into stacks that unfold
-  into individual cards with explicit `Collapse N` / `i of N` controls on every
-  member, two-finger swipe left/right on a hovered card or group slides it away,
-  and `Esc` / **Close** runs a smooth reversible reverse waterfall back into the
-  clock. Toggle **Blur** in the shared dock (persisted as
-  `"notificationBackdropBlur"` in `shell.json`) for a smooth native frosted
-  glass blur while the panel is open, or set `"notificationIsland": false` to
-  disable the island.
+  Open the full-height frosted-glass waterfall anytime via `SUPER+CTRL+,`,
+  `SUPER+N` (shown in `SUPER+K`), `4-finger swipe up`, two-finger scroll down
+  on the clock, clicking the count, or expanding a stacked toast; repeated
+  messages from one app group into depth-accurate stacks that unfold under a
+  sticky top group header with a single collapse control, the command dock
+  scrolls naturally as the final item in the list, two-finger swipe left/right
+  on a hovered card or group slides it away, and `Esc` / **Close** runs a smooth
+  reversible reverse waterfall back into the clock (set
+  `"notificationIsland": false` in `shell.json` to disable the island).
 - **Plain-text rendering.** Window titles, tray tooltips and command output are
   always drawn as plain text, never as rich text or markup.
 

@@ -84,8 +84,7 @@ usable.
     `~/.config/hypr/bindings.lua`, shown in Omarchy's `SUPER + K` keybindings
     menu, never overwriting an existing user binding, and removed cleanly on
     unload). Inside the waterfall: `j`/`k` or arrows, `Enter`, `Space` to
-    expand/fold a group, `d` to dismiss, `m` to toggle DND, `b` to toggle
-    backdrop blur, `Esc` to close.
+    expand/fold a group, `d` to dismiss, `m` to toggle DND, `Esc` to close.
   - **Trackpad gestures:** two-finger scroll down on the center clock island,
     plus **`4-finger swipe UP`** registered live at runtime (the unused
     4-finger cardinal swipe in Omarchy's defaults; never overwrites a user
@@ -94,32 +93,34 @@ usable.
   - **Click:** click the inline count beside the clock.
   - **Animations & layout:** opening smoothly morphs the center island while
     cards pour out in staggered waterfall order; every card shares equal width
-    (`680 px` at default scale) and a comfortable minimum height while growing
-    naturally for multi-line messages inside one keyed scrollable list with the
-    scrollbar floating cleanly in the right gutter. Dismissing a card glides
-    remaining cards up cleanly, and closing runs a reversed waterfall cascade
-    before morphing the anchor card back into the clock island.
-- **Groupable cards.** Two or more notifications from the same sender collapse
-  into a stacked card (`N messages ⌄`) whose visual stack reflects real depth
-  (2 cards for 2 items, 3 cards for 3 items, and 3 cards plus a centered
-  three-dot overflow indicator for 4+), unfolding into separate, full-width
-  individual cards linked by a continuous left accent rail with tight `4 px`
-  intra-group spacing and generous `18 px` separation between groups. Every
-  member of an expanded group carries an explicit collapse control
-  (`Collapse N ⌃` on the lead card and `2 of N ⌃` on subsequent cards, plus
-  `←`/`→`/`Space` on the keyboard), while `Esc` always closes the entire
-  notification panel in one reverse cascade.
-- **Optional blurred backdrop (Soft Vapor Blur + frosted glass cards):** click
-  **Blur** in the shared command dock (or press `b` while open, or set
-  `"notificationBackdropBlur": true` in `shell.json`'s `bar` section) to persist
-  and toggle a native `BackgroundEffect.blurRegion` + `HyprlandWindow.opacity`
-  bright, vibrant high-radius vapor blur (`size >= 14`, `passes >= 4`,
-  `vibrancy >= 0.72`, `brightness >= 1.06`, airy accent-tinted wash) paired with
-  translucent frosted glass cards and dock (`56–60%` surface opacity, luminous
-  upper sheen, and top specular hairline) that dissolve smoothly with the
-  waterfall (passive toasts stay unblurred, and Hyprland's original blur
-  settings are restored when the panel closes without overwriting concurrent
-  manual edits).
+    (`680 px` at default scale) and grows naturally for multi-line messages
+    inside one keyed scrollable list reaching all the way to the bottom edge
+    of the screen, with the scrollbar floating cleanly in the right gutter and
+    the command dock pill (`N notifications · DND · Clear all · Close Esc`)
+    living as the last scrollable item at the end of the list (non-sticky).
+    Dismissing a card glides remaining cards up cleanly via FLIP visual
+    offsets, and closing runs a reversed waterfall cascade before morphing the
+    anchor card back into the clock island.
+- **Groupable cards with sticky headers.** Two or more notifications from the
+  same sender collapse into a stacked card (`N messages ⌄`) whose visual stack
+  reflects real depth (2 cards for 2 items, 3 cards for 3 items, and 3 cards
+  plus a centered three-dot overflow indicator for 4+), unfolding into
+  clean, full-width individual cards linked by a continuous left accent rail
+  with tight `4 px` intra-group spacing and generous `18 px` separation between
+  groups. Each expanded group renders a slim top header (app icon, name, count,
+  and single collapse icon) that sticks to the top edge of the viewport while
+  earlier cards of that group scroll past (and pushes away smoothly as the
+  group's final card leaves), while `Esc` always closes the entire notification
+  panel in one reverse cascade.
+- **Native frosted-glass backdrop (Soft Vapor Blur):** opening the notification
+  center always activates a native `BackgroundEffect.blurRegion` +
+  `HyprlandWindow.opacity` bright, vibrant high-radius vapor blur (`size >= 14`,
+  `passes >= 4`, `vibrancy >= 0.72`, `brightness >= 1.06`, airy accent-tinted
+  wash) paired with translucent frosted glass cards, sticky headers, and dock
+  (`56–64%` surface opacity, luminous upper sheen, and top specular hairline)
+  that dissolve smoothly with the waterfall (passive toasts stay unblurred, and
+  Hyprland's original blur settings are restored when the panel closes without
+  overwriting concurrent manual edits).
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, hover any card or collapsed group and two-finger swipe

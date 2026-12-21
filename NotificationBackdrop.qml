@@ -20,7 +20,7 @@ PanelWindow {
 
   readonly property bool onThisScreen: !!(controller && screenName !== "" && controller.screenName === screenName)
   readonly property bool mounted: !!(controller && controller.panelMounted && onThisScreen)
-  readonly property bool blurActive: !!(controller && controller.backdropBlurEnabled && platform && platform.blurReady)
+  readonly property bool blurActive: !!(platform && platform.blurReady)
   readonly property real targetOpacity: controller ? Math.max(0, Math.min(1, controller.backdropProgress)) : 0
 
   visible: mounted
