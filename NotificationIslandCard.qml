@@ -36,8 +36,7 @@ Item {
     height: width
     radius: Style.space(10)
     anchors.left: parent.left
-    anchors.top: parent.top
-    anchors.topMargin: Style.space(1)
+    anchors.verticalCenter: parent.verticalCenter
     color: Qt.rgba(root.accentTone.r, root.accentTone.g, root.accentTone.b, root.critical ? 0.16 : 0.10)
     border.width: 1
     border.color: Qt.rgba(root.accentTone.r, root.accentTone.g, root.accentTone.b, root.critical ? 0.42 : 0.24)
@@ -82,7 +81,7 @@ Item {
     anchors.left: iconWell.right
     anchors.leftMargin: root.compact ? Style.space(10) : Style.space(14)
     anchors.right: parent.right
-    anchors.top: parent.top
+    anchors.verticalCenter: parent.verticalCenter
     spacing: Style.space(2)
 
     Item {
@@ -233,10 +232,10 @@ Item {
       font.family: root.bar.fontFamily
       font.pixelSize: Style.font.subtitle
       font.bold: true
-      wrapMode: Text.Wrap
-      maximumLineCount: root.expandedMode ? 3 : 2
+      wrapMode: Text.NoWrap
+      maximumLineCount: 1
       elide: Text.ElideRight
-      lineHeight: 1.25
+      lineHeight: 1.2
     }
 
     Text {
@@ -248,9 +247,9 @@ Item {
       font.family: root.bar.fontFamily
       font.pixelSize: Style.font.body
       wrapMode: Text.Wrap
-      maximumLineCount: root.expandedMode ? 4 : 2
+      maximumLineCount: root.compact ? 1 : 2
       elide: Text.ElideRight
-      lineHeight: 1.32
+      lineHeight: 1.28
     }
   }
 }

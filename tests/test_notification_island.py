@@ -1050,7 +1050,9 @@ Item {
             compare(island.displayEntries[1].kind, "group")
             compare(island.displayEntries[1].groupCount, 3)
 
-            // Verify every waterfall card (including collapsed group) is equi-width.
+            // Verify every waterfall card (including 0-line, multi-line, and
+            // collapsed group) is equi-width AND uniform-thickness, with zero
+            // pill swap and zero delegate recreation when removing a card.
             function findChildByProp(node, prop, val) {
                 if (!node) return null
                 if (node[prop] === val) return node
@@ -1061,20 +1063,23 @@ Item {
                 }
                 return null
             }
-            var wfColumn = findChildByProp(island, "objectName", "waterfallColumn")
-            var wfFlick = findChildByProp(island, "objectName", "waterfallFlick")
-            verify(wfColumn !== null)
-            verify(wfFlick !== null)
-            var checked = 0
-            for (var c = 0; c < wfColumn.children.length; c++) {
-                if (wfColumn.children[c].width > 0) {
-                    compare(Math.round(wfColumn.children[c].width), Math.round(island.expandedWidth))
-                    checked++
-                }
+            function findAllByProp(node, prop, val, out) {
+                if (!node) return out
+                if (node[prop] === val) out.push(node)
+                var kids = node.children || []
+                for (var i = 0; i < kids.length; i++) findAllByProp(kids[i], prop, val, out)
+                return out
             }
-            compare(checked, 3)
+            var wfFlick = findChildByProp(island, "objectName", "waterfallFlick")
+            verify(wfFlick !== null)
+            var surfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
+            compare(surfaces.length, 3)
+            for (var c = 0; c < surfaces.length; c++) {
+                compare(Math.round(surfaces[c].width), Math.round(island.expandedWidth))
+                compare(Math.round(surfaces[c].height), Math.round(island.uniformCardHeight))
+            }
 
-            // Expand Slack group -> 5 individual equi-width cards.
+            // Expand Slack group -> 5 individual equi-width, uniform-thickness cards.
             island.toggleGroup(island.displayEntries[1].groupId)
             wait(20)
             compare(island.entryCount, 5)
@@ -1083,14 +1088,160 @@ Item {
             compare(island.displayEntries[3].kind, "card")
             verify(island.displayEntries[1].isGroupLead)
             verify(!island.displayEntries[2].isGroupLead)
-            var expandedChecked = 0
-            for (var e = 0; e < wfColumn.children.length; e++) {
-                if (wfColumn.children[e].width > 0) {
-                    compare(Math.round(wfColumn.children[e].width), Math.round(island.expandedWidth))
-                    expandedChecked++
-                }
+            var expandedSurfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
+            compare(expandedSurfaces.length, 5)
+            for (var e = 0; e < expandedSurfaces.length; e++) {
+                compare(Math.round(expandedSurfaces[e].width), Math.round(island.expandedWidth))
+                compare(Math.round(expandedSurfaces[e].height), Math.round(island.uniformCardHeight))
             }
-            compare(expandedChecked, 5)
+
+            // Verify equal thickness even across 0-line vs very long 4-line bodies,
+            // and verify dismissing one card does NOT recreate surviving delegates.
+            var varied = [
+                item("v0", "Signal", "No body title", "", 1),
+                item("v1", "GitHub", "Short body", "One line", 1),
+                item("v2", "Email", "Long body", "Line one with lots of detail that wraps across multiple lines inside the notification card and should cleanly elide without ever making this card taller than its siblings in the waterfall.", 1),
+                item("v3", "Calendar", "Standup", "Starts in 5 minutes", 1)
+            ]
+            mockBar.islandStack = varied
+            mockBar.islandItem = varied[0]
+            wait(40)
+            var variedSurfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
+            compare(variedSurfaces.length, 4)
+            for (var v = 0; v < variedSurfaces.length; v++) {
+                compare(Math.round(variedSurfaces[v].height), Math.round(island.uniformCardHeight))
+                compare(Math.round(variedSurfaces[v].width), Math.round(island.expandedWidth))
+            }
+            var createsBeforeRemove = island.delegateCreateCount
+            island.dismissEntry(island.displayEntries[1])
+            wait(20)
+            compare(island.entryCount, 3)
+            compare(island.delegateCreateCount, createsBeforeRemove)
+
+            // Two-finger horizontal swipe-to-dismiss tested via REAL Qt horizontal
+            // wheel events (mouseWheel):
+            // - S1: purely horizontal wheel events (yDelta=0) reach WheelHandler.
+            // - S2: incremental swipes starting near the trailing edge (x=12)
+            //   still reach the original card after it translates past the pointer.
+            // - S3: sustained horizontal momentum lasting >500ms never dismisses
+            //   the next card that glides up beneath the pointer; after the
+            //   gesture ends (>260ms silence), a new swipe dismisses it cleanly.
+            var wfHit = findChildByProp(island, "objectName", "waterfallHitArea")
+            verify(wfHit !== null)
+            var swipeDelegates = findAllByProp(wfFlick, "objectName", "waterfallCardDelegate", [])
+            compare(swipeDelegates.length, 3)
+
+            // Sub-threshold real horizontal wheel event does NOT dismiss and snaps back.
+            mouseWheel(wfHit, wfHit.width / 2, 40, 80, 0)
+            wait(20)
+            compare(island.entryCount, 3)
+            verify(swipeDelegates[0].swipeX > 0)
+            wait(300)
+            compare(swipeDelegates[0].swipeX, 0)
+            compare(island.entryCount, 3)
+
+            // S1 + S2: incremental purely horizontal swipe right starting near the
+            // trailing left edge (x = 12). Each +80 angleDelta -> +36px swipeX, so
+            // step 1 moves the card right past x = 12; stationary handler retains
+            // the target so 4 steps (144px >= 110px) dismiss card #0 cleanly.
+            mouseWheel(wfHit, 12, 40, 80, 0)
+            mouseWheel(wfHit, 12, 40, 80, 0)
+            mouseWheel(wfHit, 12, 40, 80, 0)
+            mouseWheel(wfHit, 12, 40, 80, 0)
+            wait(20)
+            compare(island.entryCount, 2)
+
+            // S3: sustained horizontal kinetic momentum every 100ms for 600ms
+            // (> old 320ms cutoff) must NOT dismiss the next card under cursor.
+            for (var km = 0; km < 6; km++) {
+                wait(100)
+                mouseWheel(wfHit, wfHit.width / 2, 40, 260, 0)
+            }
+            wait(20)
+            compare(island.entryCount, 2)
+
+            // Once horizontal gesture stops (>260ms silence), a fresh right-to-left
+            // swipe (-dx) dismisses the next card cleanly.
+            wait(300)
+            mouseWheel(wfHit, wfHit.width - 12, 40, -160, 0)
+            mouseWheel(wfHit, wfHit.width - 12, 40, -160, 0)
+            wait(20)
+            compare(island.entryCount, 1)
+
+            // Phase-aware regression test (S3): two separate touchpad gestures
+            // (zero-delta ScrollBegin -> ScrollUpdate -> zero-delta ScrollEnd)
+            // started <20ms apart must dismiss BOTH cards (leaving 1, not 2),
+            // while ScrollMomentum after ScrollEnd must NEVER dismiss the next.
+            wait(300)
+            var phasedStack = [
+                item("ph0", "Signal", "One", "First", 1),
+                item("ph1", "GitHub", "Two", "Second", 1),
+                item("ph2", "Email", "Three", "Third", 1)
+            ]
+            mockBar.islandStack = phasedStack
+            mockBar.islandItem = phasedStack[0]
+            wait(40)
+            compare(island.entryCount, 3)
+
+            function sendPhasedWheel(phase, dx, dy, x, y) {
+                var ev = {
+                    phase: phase,
+                    x: x, y: y,
+                    pixelDelta: Qt.point(dx, dy),
+                    angleDelta: Qt.point(0, 0),
+                    accepted: false
+                }
+                island.handleWaterfallWheel(ev)
+                return ev
+            }
+            // Gesture 1: zero-delta ScrollBegin -> ScrollUpdate dismisses ph0 -> ScrollEnd + momentum
+            var b1 = sendPhasedWheel(Qt.ScrollBegin, 0, 0, 20, 40)
+            verify(!b1.accepted)
+            var u1 = sendPhasedWheel(Qt.ScrollUpdate, 140, 0, 20, 40)
+            verify(u1.accepted)
+            compare(island.entryCount, 2)
+            sendPhasedWheel(Qt.ScrollEnd, 0, 0, 20, 40)
+            // Momentum after Gesture 1 must NOT dismiss ph1.
+            sendPhasedWheel(Qt.ScrollMomentum, 160, 0, 20, 40)
+            sendPhasedWheel(Qt.ScrollMomentum, 160, 0, 20, 40)
+            compare(island.entryCount, 2)
+            // Immediately (<20ms later, no idle wait!) Gesture 2 begins with zero-delta ScrollBegin.
+            wait(15)
+            sendPhasedWheel(Qt.ScrollBegin, 0, 0, 20, 40)
+            sendPhasedWheel(Qt.ScrollUpdate, 140, 0, 20, 40)
+            sendPhasedWheel(Qt.ScrollEnd, 0, 0, 20, 40)
+            compare(island.entryCount, 1)
+
+            // Also verify zero-delta real QWheelEvent delivery reaches MouseArea (waterfallSwipeArea)
+            // by checking that a real horizontal swipe still works immediately after vertical wheel.
+            wait(300)
+            mouseWheel(wfHit, wfHit.width / 2, 40, 0, -120)
+            wait(10)
+            compare(island.entryCount, 1)
+
+            // Restore grouped stack and test swiping a collapsed group via real
+            // horizontal wheel events dismisses the whole group cleanly.
+            wait(300)
+            mockBar.islandStack = grouped
+            mockBar.islandItem = grouped[0]
+            island.collapseAllGroups()
+            wait(40)
+            compare(island.entryCount, 3)
+            var groupY = Math.round(island.uniformCardHeight + island.cardGap + island.uniformCardHeight / 2)
+            mouseWheel(wfHit, wfHit.width / 2, groupY, -280, 0)
+            wait(20)
+            // All 3 Slack items removed, leaving Signal + Calendar (2 cards).
+            compare(island.entryCount, 2)
+            wait(300)
+
+            // Restore grouped stack expanded for scroll + keyboard + dock checks.
+            mockBar.islandStack = grouped
+            mockBar.islandItem = grouped[0]
+            island.collapseAllGroups()
+            wait(20)
+            island.toggleGroup(island.displayEntries[1].groupId)
+            wait(20)
+            compare(island.entryCount, 5)
 
             // Verify unpinned scroll: card #0 lives inside waterfallFlick and
             // scrolls up cleanly when contentY advances on a bounded screen.
@@ -1140,21 +1291,21 @@ Item {
             verify(mockBar.finishCloseCalls >= 1)
 
             // With animations enabled, reversed waterfall keeps open=true during
-            // reverse cascade before morphing back into the clock island.
+            // reverse cascade before morphing card #0 back into the clock island.
             Style.reduceMotion = false
             mockBar.islandStack = grouped
             mockBar.islandItem = grouped[0]
             mockBar.islandPanelMode = true
             mockBar.islandExpanded = true
             mockBar.islandSerial++
-            wait(480)
+            wait(520)
             verify(island.open)
             verify(island.useUnifiedScroll)
             island.beginReverseWaterfallClose()
             verify(island.closingWaterfall)
             verify(island.open)
             verify(island.waterfallVisible)
-            wait(520)
+            wait(820)
             verify(!island.open)
             verify(!island.closingWaterfall)
             verify(!island.mapped)
@@ -1355,6 +1506,99 @@ Item {
             final2 = json.loads(state_file.read_text())
             self.assertTrue(final2["gesture_up"], "Pre-existing user 4-finger UP gesture was deleted")
             self.assertFalse(final2["bind_super_n"])
+
+    def test_backdrop_blur_flock_saves_elevates_and_restores_hyprland_blur(self):
+        """Enabling backdrop blur while the panel is open elevates Hyprland to
+        3-pass frosted glass without downgrading stronger user settings, and
+        closing restores exact originals even under out-of-order scheduling."""
+        bar_src = BAR.read_text()
+        idx = bar_src.index('"dicey-notif-blur-sync"')
+        start = bar_src.rindex('"bash", "-c",', 0, idx)
+        chunk = bar_src[start:idx]
+        parts = re.findall(r'"((?:[^"\\]|\\.)*)"', chunk)[2:]
+        sync_script = "".join(bytes(p, "utf-8").decode("unicode_escape") for p in parts)
+
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            state_file = tmp / "blur_state.json"
+            lock_file = tmp / "blur.lock"
+            seq_file = tmp / "blur.seq"
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            fake_hyprctl = fake_bin / "hyprctl"
+            fake_hyprctl.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "sf = os.environ['FAKE_BLUR_STATE']\n"
+                "st = json.load(open(sf))\n"
+                "expr = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+                "if 'hl.layer_rule' in expr:\n"
+                "    if not st['saved']:\n"
+                "        st['saved'] = dict(st['blur'])\n"
+                "    s = st['saved']\n"
+                "    st['blur'] = {\n"
+                "        'enabled': True,\n"
+                "        'size': max(s['size'], 10),\n"
+                "        'passes': max(s['passes'], 3),\n"
+                "        'vibrancy': max(s['vibrancy'], 0.22),\n"
+                "        'brightness': min(s['brightness'], 0.84),\n"
+                "        'noise': max(s['noise'], 0.015),\n"
+                "        'new_optimizations': True,\n"
+                "        'xray': False,\n"
+                "    }\n"
+                "    st['rule'] = True\n"
+                "    json.dump(st, open(sf, 'w'))\n"
+                "    print('ok')\n"
+                "elif '_G._dicey_saved_blur = nil' in expr:\n"
+                "    if st['saved']:\n"
+                "        st['blur'] = dict(st['saved'])\n"
+                "        st['saved'] = None\n"
+                "        json.dump(st, open(sf, 'w'))\n"
+                "    print('ok')\n"
+            )
+            fake_hyprctl.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+                "FAKE_BLUR_STATE": str(state_file),
+            }
+
+            # Case 1: Disabled default blur elevates to 3-pass and restores cleanly.
+            default_blur = {
+                "enabled": False, "size": 8, "passes": 1, "vibrancy": 0.17,
+                "brightness": 1.0, "noise": 0.0117, "new_optimizations": True, "xray": False,
+            }
+            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "rule": False}))
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env, check=True)
+            mid = json.loads(state_file.read_text())
+            self.assertTrue(mid["blur"]["enabled"])
+            self.assertEqual(mid["blur"]["passes"], 3)
+            self.assertEqual(mid["blur"]["size"], 10)
+            self.assertTrue(mid["rule"])
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100002", "0"], env=env, check=True)
+            restored = json.loads(state_file.read_text())
+            self.assertEqual(restored["blur"], default_blur)
+            self.assertIsNone(restored["saved"])
+
+            # Case 2: Stronger user blur is preserved (never downgraded) and restored.
+            strong_blur = {
+                "enabled": True, "size": 14, "passes": 4, "vibrancy": 0.35,
+                "brightness": 0.78, "noise": 0.02, "new_optimizations": True, "xray": True,
+            }
+            state_file.write_text(json.dumps({"blur": strong_blur, "saved": None, "rule": False}))
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200001", "1"], env=env, check=True)
+            mid2 = json.loads(state_file.read_text())
+            self.assertEqual(mid2["blur"]["passes"], 4)
+            self.assertEqual(mid2["blur"]["size"], 14)
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200002", "0"], env=env, check=True)
+            self.assertEqual(json.loads(state_file.read_text())["blur"], strong_blur)
+
+            # Case 3: Stale enable arriving after newer close is dropped.
+            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "rule": False}))
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300002", "0"], env=env, check=True)
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300001", "1"], env=env, check=True)
+            self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
 
     def test_service_applies_full_config_before_reconciling_and_reconciles_after_cooldown(self):
         service = SERVICE.read_text()

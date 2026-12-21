@@ -8,9 +8,9 @@ import "NotificationIslandModel.js" as IslandModel
 
 // The center island's expanded state: morphs out of the clock island for live
 // notifications (showing total waiting count when >1 exist in the inbox), and
-// opens into an equi-width, unpinned scrollable waterfall menu with groupable
-// cards that unfold into individual cards and close with a reversed waterfall
-// cascade back into the clock.
+// opens into an equi-width, uniform-thickness scrollable waterfall menu backed
+// by a keyed ListModel/ListView so removing or unfolding cards glides cleanly
+// without recreating surviving delegates or swapping card #0.
 PanelWindow {
   id: island
 
@@ -32,8 +32,8 @@ PanelWindow {
   readonly property bool wanted: onThisScreen && bar.islandEnabled && !bar.barHidden && !bar.vertical
     && anchorItem.visible
 
-  // `open` drives the clock morph; `mapped` keeps the surface up until the
-  // reversed waterfall and pill shrink back onto the clock island complete.
+  // `open` drives the active state; `mapped` keeps the surface up until the
+  // reversed waterfall and anchor shrink back onto the clock island complete.
   property bool open: false
   property bool mapped: false
   property var item: null
@@ -53,9 +53,15 @@ PanelWindow {
     && panelMode && displayStack.length === 0
   property bool waterfallVisible: false
   property bool waterfallSettled: false
+  property bool anchorMorphOpen: false
+  property real anchorStartWidth: collapsedWidth
+  property real anchorStartHeight: collapsedHeight
+  property real anchorStartRadius: anchorItem ? anchorItem.radius : Style.space(6)
   property bool focusPrimed: false
-  property bool pendingBottomScroll: false
   property double nowSeconds: Date.now() / 1000
+  property var activeSwipeDelegate: null
+  property bool swipeGestureLocked: false
+  property int delegateCreateCount: 0
   readonly property bool bottomBar: bar.position === "bottom"
 
   readonly property int stackCount: IslandModel.activeCount(displayStack)
@@ -65,18 +71,16 @@ PanelWindow {
     ? IslandModel.displayEntries(displayStack, expandedGroups, bottomBar)
     : []
   readonly property int entryCount: displayEntries.length
-  // Legacy aliases kept for compatibility with existing callers/tests.
+  // Legacy aliases kept for compatibility with callers and tests.
   readonly property var tailItems: waterfallVisible ? IslandModel.tailForDisplay(displayStack, bottomBar) : []
   readonly property int tailCount: Math.max(0, entryCount - 1)
   readonly property bool tailScrollable: waterfallScrollable
+  readonly property bool useUnifiedScroll: expanded && waterfallVisible && !closingWaterfall && entryCount > 0
   property bool openingFromClock: false
   readonly property var anchorEntry: entryCount > 0
     ? displayEntries[bottomBar ? entryCount - 1 : 0]
     : null
   readonly property var leadItem: anchorEntry ? anchorEntry.item : item
-  // Once settled, the unified Flickable renders every card including index 0
-  // so scrolling naturally moves card #0 out of view (unpinned).
-  readonly property bool useUnifiedScroll: expanded && waterfallSettled && !closingWaterfall && entryCount > 0
 
   readonly property real collapsedWidth: Math.max(1, anchorItem.width)
   readonly property real collapsedHeight: Math.max(1, anchorItem.height)
@@ -91,6 +95,11 @@ PanelWindow {
     "open", collapsedWidth, availableWidth, Style.effectiveSpacingScale)
   readonly property real emptyWidth: IslandModel.targetWidth(
     "empty", collapsedWidth, availableWidth, Style.effectiveSpacingScale)
+  // Extra transparent horizontal runway outside the card column so two-finger
+  // swipe-to-dismiss cards glide smoothly off the edge without hard clipping.
+  readonly property real swipeMargin: Math.min(
+    Style.space(72),
+    Math.max(0, Math.floor((availableWidth - expandedWidth) / 2)))
 
   // Target card width while open (kept at expanded scale during close morph so
   // the inner text layout never reflows at the narrow clock width).
@@ -104,17 +113,16 @@ PanelWindow {
   readonly property real anchorOffset: Math.max(0, (bar.barSize - collapsedHeight) / 2)
 
   readonly property real cardPadX: compactLayout ? Style.space(12) : Style.space(16)
-  readonly property real cardPadY: compactLayout ? Style.space(11) : Style.space(14)
+  readonly property real cardPadY: compactLayout ? Style.space(10) : Style.space(12)
   readonly property real cardRadius: Style.space(14)
+  // Uniform thickness for every notification card (and collapsed group front card).
+  readonly property real uniformCardHeight: compactLayout ? Style.space(80) : Style.space(92)
   readonly property real compactRailHeight: Style.space(32)
   readonly property bool showCompactRail: open && stackCount > 1 && !expanded && !waterfallVisible && !panelMode
   readonly property real emptyHeight: Math.max(collapsedHeight, Style.space(52))
   readonly property real leadCardExpandedHeight: emptyPanel
     ? emptyHeight
-    : Math.max(
-        collapsedHeight,
-        Style.space(66),
-        Math.ceil(leadCardBody.implicitHeight + cardPadY * 2 + (showCompactRail ? compactRailHeight : 0)))
+    : Math.max(collapsedHeight, uniformCardHeight + (showCompactRail ? compactRailHeight : 0))
 
   // The theme's notification border, as on Omarchy's own toasts; critical
   // notifications use the theme's urgent color instead.
@@ -137,10 +145,9 @@ PanelWindow {
     ? Math.max(0, Math.min(maxPeek, stackCount - 1))
     : 0
   readonly property real peekStep: pointerInside ? Style.space(10) : Style.space(7)
-  readonly property real maxPeekRoom: maxPeek * Style.space(10) + Style.space(4)
   readonly property real stackInset: compactLayout ? Style.space(10) : Style.space(14)
 
-  // Cascading waterfall geometry, bounded inside the monitor height with unified scroll.
+  // Analytical waterfall geometry, bounded inside the monitor height.
   readonly property real cardGap: Style.space(8)
   readonly property real groupPeekRoom: Style.space(10)
   readonly property real collapseBarHeight: Style.space(34)
@@ -152,10 +159,90 @@ PanelWindow {
   readonly property real maxWaterfallViewportHeight: Math.max(
     Style.space(120),
     maxWaterfallBudget - cardGap - collapseBarHeight)
+  readonly property real waterfallContentHeight: {
+    let entries = displayEntries
+    if (!entries || entries.length === 0) return 0
+    let total = 0
+    for (let i = 0; i < entries.length; i++) {
+      total += uniformCardHeight + (entries[i].kind === "group" ? groupPeekRoom : 0)
+    }
+    total += Math.max(0, entries.length - 1) * cardGap
+    return total
+  }
   readonly property real waterfallViewportHeight: entryCount > 0
-    ? Math.min(Math.max(leadCardExpandedHeight, waterfallColumn.implicitHeight), maxWaterfallViewportHeight)
+    ? Math.min(waterfallContentHeight, maxWaterfallViewportHeight)
     : 0
-  readonly property bool waterfallScrollable: waterfallColumn.implicitHeight > maxWaterfallViewportHeight + 1
+  readonly property bool waterfallScrollable: waterfallContentHeight > maxWaterfallViewportHeight + 1
+
+  // Persistent keyed ListModel backing ListView so removing one card never
+  // recreates surviving delegates. Full JS objects live in `entryMap`.
+  ListModel { id: entryModel }
+  property var entryMap: ({})
+
+  function entryRevision(e) {
+    let it = e.item
+    let base = e.kind + "|" + e.groupId + "|" + e.groupCount + "|"
+      + (e.groupExpanded ? "1" : "0") + "|" + (e.isGroupLead ? "1" : "0") + "|"
+      + (e.groupMemberIndex || 0)
+    if (!it) return base
+    return base + "|" + it.key + "|" + it.ts + "|" + it.summary + "|" + it.body
+      + "|" + it.urgency + "|" + it.app + "|" + it.source
+  }
+
+  function syncEntryModel() {
+    let list = displayEntries || []
+    let nextMap = {}
+    let nextIds = {}
+    for (let i = 0; i < list.length; i++) {
+      let e = list[i]
+      nextMap[e.id] = e
+      nextIds[e.id] = true
+    }
+    entryMap = nextMap
+
+    for (let r = entryModel.count - 1; r >= 0; r--) {
+      if (!nextIds[entryModel.get(r).entryId]) entryModel.remove(r, 1)
+    }
+
+    for (let i = 0; i < list.length; i++) {
+      let e = list[i]
+      let rev = entryRevision(e)
+      let found = -1
+      for (let j = i; j < entryModel.count; j++) {
+        if (entryModel.get(j).entryId === e.id) {
+          found = j
+          break
+        }
+      }
+      if (found === -1) {
+        entryModel.insert(i, {
+          entryId: e.id,
+          kind: e.kind,
+          groupId: e.groupId || "",
+          groupCount: e.groupCount || 1,
+          groupExpanded: !!e.groupExpanded,
+          isGroupLead: !!e.isGroupLead,
+          groupMemberIndex: e.groupMemberIndex || 0,
+          revision: rev
+        })
+      } else {
+        if (found !== i) entryModel.move(found, i, 1)
+        let cur = entryModel.get(i)
+        if (cur.revision !== rev) {
+          entryModel.setProperty(i, "kind", e.kind)
+          entryModel.setProperty(i, "groupId", e.groupId || "")
+          entryModel.setProperty(i, "groupCount", e.groupCount || 1)
+          entryModel.setProperty(i, "groupExpanded", !!e.groupExpanded)
+          entryModel.setProperty(i, "isGroupLead", !!e.isGroupLead)
+          entryModel.setProperty(i, "groupMemberIndex", e.groupMemberIndex || 0)
+          entryModel.setProperty(i, "revision", rev)
+        }
+      }
+    }
+    if (focusedIndex >= list.length) focusedIndex = list.length - 1
+  }
+
+  onDisplayEntriesChanged: syncEntryModel()
 
   readonly property bool pointerInside: leadPointer.containsMouse
     || peekPointer.containsMouse
@@ -200,7 +287,7 @@ PanelWindow {
     ignoreUnknownSignals: true
     function onIslandSerialChanged() {
       if (!island.wanted) return
-      var stacking = island.open && island.item !== null
+      let stacking = island.open && island.item !== null
       island.clickable = false
       expandClickArm.stop()
       clickArm.restart()
@@ -227,8 +314,39 @@ PanelWindow {
     }
   }
 
+  function startWaterfallTransition(fromClock) {
+    waterfallCollapseTimer.stop()
+    reverseCollapseTimer.stop()
+    openingFromClock = fromClock
+    if (fromClock) {
+      anchorStartWidth = collapsedWidth
+      anchorStartHeight = collapsedHeight
+      anchorStartRadius = anchorItem.radius
+    } else {
+      anchorStartWidth = Math.max(collapsedWidth, pill.width)
+      anchorStartHeight = Math.max(collapsedHeight, Math.min(pill.height, uniformCardHeight))
+      anchorStartRadius = pill.radius
+    }
+    let instant = Style.duration(1) === 0
+    anchorMorphOpen = instant
+    waterfallSettled = instant
+    waterfallVisible = true
+    syncEntryModel()
+    if (!instant) waterfallSettleTimer.restart()
+    focusPrimed = false
+    focusPrimeTimer.restart()
+    Qt.callLater(function() {
+      if (island.wanted && !island.closingWaterfall && island.waterfallVisible) {
+        island.anchorMorphOpen = true
+        if (island.bottomBar) waterfallFlick.positionViewAtEnd()
+        else waterfallFlick.positionViewAtBeginning()
+        if (island.expanded) keyScope.forceActiveFocus()
+      }
+    })
+  }
+
   function show() {
-    let wasClosed = !open
+    let wasClosed = !open && !waterfallVisible
     closingWaterfall = false
     reverseCollapseTimer.stop()
     collapseDone.stop()
@@ -236,19 +354,19 @@ PanelWindow {
     clearConfirm = false
     clearConfirmTimer.stop()
     panelMode = barPanelMode
-    openingFromClock = wasClosed && bar.islandExpanded
     item = bar.islandItem
     displayStack = (bar.islandStack || []).slice()
     nowSeconds = Date.now() / 1000
     mapped = true
-    if (bar.islandExpanded && (displayStack.length > 1 || (panelMode && displayStack.length >= 1))) {
+    let wantWaterfall = bar.islandExpanded
+      && (displayStack.length > 1 || (panelMode && displayStack.length >= 1))
+    if (wantWaterfall) {
       ownsExpanded = true
-      waterfallVisible = true
-      waterfallSettled = Style.duration(1) === 0
-      if (!waterfallSettled) waterfallSettleTimer.restart()
-      pendingBottomScroll = bottomBar
-      focusPrimed = false
-      focusPrimeTimer.restart()
+      if (!waterfallVisible) {
+        startWaterfallTransition(wasClosed)
+      } else {
+        syncEntryModel()
+      }
     }
     // Let the surface map at the clock island's size before growing.
     Qt.callLater(function() {
@@ -260,7 +378,8 @@ PanelWindow {
   }
 
   function hide() {
-    var hadExpanded = ownsExpanded
+    resetSwipeState()
+    let hadExpanded = ownsExpanded
     ownsExpanded = false
     panelMode = false
     closingWaterfall = false
@@ -281,18 +400,21 @@ PanelWindow {
     waterfallCollapseTimer.stop()
     reverseCollapseTimer.stop()
     waterfallSettled = false
+    anchorMorphOpen = false
     waterfallVisible = false
-    pendingBottomScroll = false
+    entryModel.clear()
+    entryMap = ({})
     if (hadExpanded) bar.setIslandExpanded(false)
     bar.setIslandHovered(island, false)
     collapseDone.restart()
   }
 
   // Reversed waterfall closing sequence for the notification panel:
-  // 1) Dock fades out -> 2) Cards fold back upward furthest-first into the
-  // anchor card -> 3) Anchor pill morphs cleanly back into the clock island.
+  // 1) Dock fades out -> 2) Tail cards fold back upward furthest-first behind
+  // card #0 -> 3) Card #0 morphs smoothly back into the clock island.
   function beginReverseWaterfallClose() {
     if (closingWaterfall) return
+    resetSwipeState()
     clearConfirm = false
     clearConfirmTimer.stop()
     focusPrimeTimer.stop()
@@ -303,23 +425,29 @@ PanelWindow {
     keyboardActive = false
     focusedIndex = -1
 
-    let hasCascade = waterfallVisible && entryCount > 1 && Style.duration(1) > 0
+    let hasWaterfall = waterfallVisible && entryCount > 0
+    let hasCascade = hasWaterfall && entryCount > 1 && Style.duration(1) > 0
     closingWaterfall = true
     waterfallSettled = false
-    // Reset scroll to the anchor edge so every card pours straight back into
-    // the anchor card before the pill morphs into the clock island.
-    if (waterfallVisible) {
-      waterfallFlick.contentY = bottomBar
-        ? Math.max(0, waterfallFlick.contentHeight - waterfallFlick.height)
-        : 0
+    if (hasWaterfall) {
+      if (bottomBar) waterfallFlick.positionViewAtEnd()
+      else waterfallFlick.positionViewAtBeginning()
     }
 
     if (hasCascade) {
       let cascadeCount = Math.min(entryCount - 1, IslandModel.MAX_STAGGER_CARDS)
-      let reverseMs = Math.max(0, cascadeCount - 1) * IslandModel.STAGGER_OUT_MS + 150
+      let reverseMs = Math.max(0, cascadeCount - 1) * IslandModel.STAGGER_OUT_MS + 290
       reverseCollapseTimer.interval = Style.duration(reverseMs)
       reverseCollapseTimer.restart()
+    } else if (hasWaterfall && Style.duration(1) > 0) {
+      anchorStartWidth = collapsedWidth
+      anchorStartHeight = collapsedHeight
+      anchorStartRadius = anchorItem.radius
+      anchorMorphOpen = false
+      open = false
+      collapseDone.restart()
     } else {
+      anchorMorphOpen = false
       waterfallVisible = false
       open = false
       collapseDone.restart()
@@ -411,17 +539,8 @@ PanelWindow {
   }
 
   function ensureFocusedVisible() {
-    if (!waterfallScrollable || focusedIndex < 0 || focusedIndex >= waterfallRepeater.count) return
-    let delegate = waterfallRepeater.itemAt(focusedIndex)
-    if (!delegate) return
-    let top = delegate.y
-    let bottom = top + delegate.height
-    let maxScroll = Math.max(0, waterfallFlick.contentHeight - waterfallFlick.height)
-    if (top < waterfallFlick.contentY) {
-      waterfallFlick.contentY = Math.max(0, top)
-    } else if (bottom > waterfallFlick.contentY + waterfallFlick.height) {
-      waterfallFlick.contentY = Math.min(maxScroll, bottom - waterfallFlick.height)
-    }
+    if (!waterfallScrollable || focusedIndex < 0 || focusedIndex >= entryModel.count) return
+    waterfallFlick.positionViewAtIndex(focusedIndex, ListView.Contain)
   }
 
   onFocusedIndexChanged: ensureFocusedVisible()
@@ -439,34 +558,34 @@ PanelWindow {
 
   onExpandedChanged: {
     if (expanded) {
-      waterfallCollapseTimer.stop()
-      reverseCollapseTimer.stop()
-      waterfallVisible = true
-      waterfallSettled = Style.duration(1) === 0
-      if (!waterfallSettled) waterfallSettleTimer.restart()
-      pendingBottomScroll = bottomBar
-      focusPrimed = false
-      focusPrimeTimer.restart()
-      Qt.callLater(function() {
-        if (island.open && island.expanded) {
-          keyScope.forceActiveFocus()
-          if (!island.bottomBar) waterfallFlick.contentY = 0
-          else if (waterfallFlick.contentHeight > 0) {
-            waterfallFlick.contentY = Math.max(0, waterfallFlick.contentHeight - waterfallFlick.height)
-            island.pendingBottomScroll = false
-          }
-        }
-      })
+      if (!waterfallVisible) {
+        startWaterfallTransition(false)
+      } else {
+        waterfallCollapseTimer.stop()
+        reverseCollapseTimer.stop()
+        anchorMorphOpen = true
+        focusPrimed = false
+        focusPrimeTimer.restart()
+        Qt.callLater(function() {
+          if (island.open && island.expanded) keyScope.forceActiveFocus()
+        })
+      }
     } else if (!closingWaterfall) {
       if (!bar.islandExpanded) ownsExpanded = false
-      pendingBottomScroll = false
       focusPrimeTimer.stop()
       focusPrimed = false
       waterfallSettleTimer.stop()
       waterfallSettled = false
       if (waterfallVisible) {
-        if (Style.duration(1) === 0) waterfallVisible = false
-        else waterfallCollapseTimer.restart()
+        if (Style.duration(1) === 0) {
+          anchorMorphOpen = false
+          waterfallVisible = false
+        } else {
+          let cascadeCount = Math.min(Math.max(1, entryCount - 1), IslandModel.MAX_STAGGER_CARDS)
+          let collapseMs = Math.max(0, cascadeCount - 1) * IslandModel.STAGGER_OUT_MS + 290
+          waterfallCollapseTimer.interval = Style.duration(collapseMs)
+          waterfallCollapseTimer.restart()
+        }
       }
     }
   }
@@ -474,7 +593,12 @@ PanelWindow {
   Timer {
     id: reverseCollapseTimer
     onTriggered: {
-      island.waterfallVisible = false
+      // Phase 2 of reversed waterfall: all tail cards have tucked behind card #0;
+      // now morph card #0 itself back into the resting clock pill.
+      island.anchorStartWidth = island.collapsedWidth
+      island.anchorStartHeight = island.collapsedHeight
+      island.anchorStartRadius = island.anchorItem.radius
+      island.anchorMorphOpen = false
       island.open = false
       collapseDone.restart()
     }
@@ -482,14 +606,18 @@ PanelWindow {
 
   Timer {
     id: collapseDone
-    interval: Style.duration(160) + 40
+    interval: Style.duration(260) + 40
     onTriggered: if (!island.open) {
-      var wasClosingPanel = island.closingWaterfall
+      let wasClosingPanel = island.closingWaterfall
       island.closingWaterfall = false
       island.panelMode = false
       island.ownsExpanded = false
+      island.waterfallVisible = false
+      island.anchorMorphOpen = false
       island.expandedGroups = ({})
       island.lastExpandedGroupId = ""
+      entryModel.clear()
+      island.entryMap = ({})
       island.bar.setIslandHovered(island, false)
       island.mapped = false
       island.item = null
@@ -502,7 +630,7 @@ PanelWindow {
 
   Timer {
     id: waterfallSettleTimer
-    interval: Style.duration(island.openingFromClock ? 420 : 340) + 30
+    interval: Style.duration(island.openingFromClock ? 360 : 280) + 20
     onTriggered: if (island.expanded && !island.closingWaterfall) {
       island.openingFromClock = false
       island.waterfallSettled = true
@@ -511,8 +639,91 @@ PanelWindow {
 
   Timer {
     id: waterfallCollapseTimer
-    interval: Style.duration(280) + 40
-    onTriggered: if (!island.expanded && !island.closingWaterfall) island.waterfallVisible = false
+    interval: Style.duration(340) + 40
+    onTriggered: if (!island.expanded && !island.closingWaterfall) {
+      island.anchorMorphOpen = false
+      island.waterfallVisible = false
+    }
+  }
+
+  function resetSwipeState() {
+    swipeIdleTimer.stop()
+    if (activeSwipeDelegate && !activeSwipeDelegate.swipeDismissing)
+      activeSwipeDelegate.cancelSwipe()
+    activeSwipeDelegate = null
+    swipeGestureLocked = false
+  }
+
+  // Stationary phase-aware horizontal swipe-to-dismiss router for waterfallHitArea.
+  // Receives zero-delta Qt.ScrollBegin/Qt.ScrollEnd boundaries (which
+  // WheelHandler with orientation: Qt.Horizontal would filter out), retains the
+  // initial card target as it translates, and locks out continuing kinetic
+  // momentum until horizontal events stop or a fresh Qt.ScrollBegin arrives.
+  function handleWaterfallWheel(wheel) {
+    if (!open || !expanded || closingWaterfall) {
+      wheel.accepted = false
+      return
+    }
+    let phase = wheel.phase
+    let dx = wheel.pixelDelta && wheel.pixelDelta.x !== 0
+      ? wheel.pixelDelta.x
+      : (wheel.angleDelta ? wheel.angleDelta.x * 0.45 : 0)
+    let dy = wheel.pixelDelta && wheel.pixelDelta.y !== 0
+      ? wheel.pixelDelta.y
+      : (wheel.angleDelta ? wheel.angleDelta.y * 0.45 : 0)
+
+    if (phase === Qt.ScrollBegin) {
+      swipeIdleTimer.stop()
+      if (activeSwipeDelegate && !activeSwipeDelegate.swipeDismissing)
+        activeSwipeDelegate.cancelSwipe()
+      activeSwipeDelegate = null
+      swipeGestureLocked = false
+      wheel.accepted = false
+      return
+    }
+
+    if (phase === Qt.ScrollEnd) {
+      if (activeSwipeDelegate && !activeSwipeDelegate.swipeDismissing) {
+        activeSwipeDelegate.cancelSwipe()
+        activeSwipeDelegate = null
+      }
+      if (swipeGestureLocked) swipeIdleTimer.restart()
+      wheel.accepted = false
+      return
+    }
+
+    if (Math.abs(dx) <= Math.abs(dy) || Math.abs(dx) < 0.5) {
+      wheel.accepted = false
+      return
+    }
+
+    wheel.accepted = true
+    swipeIdleTimer.restart()
+    if (swipeGestureLocked) return
+    if (phase === Qt.ScrollMomentum && !activeSwipeDelegate) return
+
+    let target = activeSwipeDelegate
+    if (!target || target.swipeDismissing) {
+      target = waterfallFlick.itemAt(waterfallFlick.width / 2, wheel.y + waterfallFlick.contentY)
+      if (!target || target.swipeDismissing) return
+      activeSwipeDelegate = target
+    }
+    if (target.applySwipeDelta(dx)) {
+      swipeGestureLocked = true
+      activeSwipeDelegate = null
+    }
+  }
+
+  Timer {
+    id: swipeIdleTimer
+    interval: 260
+    onTriggered: {
+      island.swipeGestureLocked = false
+      if (island.activeSwipeDelegate && !island.activeSwipeDelegate.swipeDismissing) {
+        island.activeSwipeDelegate.cancelSwipe()
+        island.activeSwipeDelegate = null
+      }
+    }
   }
 
   Timer {
@@ -546,15 +757,18 @@ PanelWindow {
   }
   Timer {
     id: expandClickArm
-    interval: Style.duration(340)
+    interval: Style.duration(360)
     onTriggered: if (!clickArm.running) island.clickable = island.open
   }
 
   Component.onDestruction: {
+    resetSwipeState()
     hoverLeaveGrace.stop()
     focusPrimeTimer.stop()
     clearConfirmTimer.stop()
     reverseCollapseTimer.stop()
+    waterfallSettleTimer.stop()
+    waterfallCollapseTimer.stop()
     if (ownsExpanded) {
       ownsExpanded = false
       bar.setIslandExpanded(false)
@@ -581,20 +795,18 @@ PanelWindow {
   anchors.bottom: bottomBar
   margins.top: topMargin
   margins.bottom: 0
-  // Keep a stable surface height bounded to the monitor budget while mapped
-  // (transparent + exact `mask` click-through everywhere outside visible cards)
-  // so live transitions — single->stack rail, toast->waterfall, and expanding
-  // a group into individual cards — never clip against a stale Wayland layer
-  // surface height or trigger mid-animation configure roundtrips.
-  implicitWidth: Math.ceil(expandedWidth)
+  // Stable bounded surface dimensions while mapped (transparent + exact `mask`
+  // click-through outside visible cards) so live transitions never clip against
+  // a stale Wayland layer surface size or trigger mid-animation configure trips.
+  implicitWidth: Math.ceil(expandedWidth + swipeMargin * 2)
   implicitHeight: Math.ceil(anchorOffset + maxWaterfallBudget)
 
-  // Click-through everywhere outside the visible card(s) and collapse capsule.
+  // Click-through everywhere outside the visible card(s) and control dock.
   mask: Region {
-    item: island.open && !island.useUnifiedScroll ? pill : null
+    item: island.open && !island.waterfallVisible ? pill : null
     Region { item: island.open && island.behind > 0 ? peekHitBand : null }
-    Region { item: island.open && island.waterfallVisible && island.entryCount > 0 ? waterfallHitArea : null }
-    Region { item: island.open && island.expanded && island.entryCount > 0 ? collapseHitArea : null }
+    Region { item: island.waterfallVisible && island.entryCount > 0 ? waterfallHitArea : null }
+    Region { item: island.open && island.expanded && !island.closingWaterfall && island.entryCount > 0 ? collapseHitArea : null }
   }
 
   Item {
@@ -667,7 +879,7 @@ PanelWindow {
       readonly property int depth: index + 1
       property real reveal: island.open && !island.expanded && !island.waterfallVisible && index < island.behind ? 1 : 0
       Behavior on reveal {
-        NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic }
       }
 
       z: 10 - depth
@@ -682,7 +894,7 @@ PanelWindow {
       borderSpec: island.stackBorderSpec
 
       Behavior on y {
-        NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic }
       }
 
       Rectangle {
@@ -737,7 +949,7 @@ PanelWindow {
       radius: parent.radius
       color: Commons.Color.accent
       opacity: tint.hovered ? 0.06 : 0
-      Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
     }
     Rectangle {
       width: Style.space(3)
@@ -749,18 +961,16 @@ PanelWindow {
       anchors.bottomMargin: tint.bottomInset + Style.space(10)
       color: tint.tone
       opacity: tint.critical || tint.marked ? 0.9 : 0
-      Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
     }
   }
 
-  // Morphing clock pill: drives the smooth morph from/to the center clock
-  // island for single/stack toasts, empty state, and waterfall open/close
-  // transitions. Hands off seamlessly to the unified Flickable once settled so
-  // card #0 is never pinned during scrolling.
+  // Passive toast / empty panel pill. Hidden whenever the waterfall ListView
+  // is active so card #0 has a single rendering with zero handoff glitch.
   Rectangle {
     id: pill
     z: 20
-    visible: !island.useUnifiedScroll
+    visible: !island.waterfallVisible
     width: island.open ? island.layoutWidth : island.collapsedWidth
     height: island.open ? island.leadCardExpandedHeight : island.collapsedHeight
     x: Math.round((parent.width - width) / 2)
@@ -771,33 +981,33 @@ PanelWindow {
 
     Behavior on width {
       NumberAnimation {
-        duration: island.open ? Style.duration(240) : Style.duration(160)
+        duration: island.open ? Style.duration(280) : Style.duration(220)
         easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut
       }
     }
     Behavior on height {
       NumberAnimation {
-        duration: island.open ? Style.duration(240) : Style.duration(160)
+        duration: island.open ? Style.duration(280) : Style.duration(220)
         easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut
       }
     }
     Behavior on radius {
-      NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+      NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic }
     }
 
     CardTint {
       critical: !!island.leadItem && island.leadItem.urgency === IslandModel.CRITICAL
       hovered: leadPointer.containsMouse
-      marked: island.expanded && hovered
+      marked: false
       bottomInset: compactRail.height
       opacity: island.open ? 1 : 0
-      Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(180) } }
     }
 
     MouseArea {
       id: leadPointer
       anchors.fill: parent
-      enabled: !island.emptyPanel
+      enabled: !island.emptyPanel && !island.waterfallVisible
       hoverEnabled: true
       acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
       cursorShape: island.emptyPanel ? Qt.ArrowCursor : Qt.PointingHandCursor
@@ -805,13 +1015,9 @@ PanelWindow {
         if (island.emptyPanel || !island.leadItem || !island.clickable) return
         if (mouse.button === Qt.LeftButton) {
           if (island.mode === "stack") island.expandWaterfall()
-          else if (island.expanded && island.anchorEntry && island.anchorEntry.kind === "group")
-            island.toggleGroup(island.anchorEntry.groupId)
           else island.bar.activateIsland(island.leadItem.key)
         } else {
-          if (island.expanded && island.anchorEntry && island.anchorEntry.kind === "group")
-            island.dismissEntry(island.anchorEntry)
-          else island.bar.dismissIsland(island.leadItem.key, island.expanded)
+          island.bar.dismissIsland(island.leadItem.key, false)
         }
       }
     }
@@ -823,7 +1029,7 @@ PanelWindow {
       visible: island.emptyPanel
       opacity: island.open && pill.width >= island.emptyWidth * 0.85 ? 1 : 0
       Behavior on opacity {
-        NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
       }
 
       Row {
@@ -953,7 +1159,7 @@ PanelWindow {
       visible: opacity > 0
       Behavior on opacity {
         NumberAnimation {
-          duration: island.open ? Style.duration(140) : Style.duration(80)
+          duration: island.open ? Style.duration(180) : Style.duration(100)
           easing.type: Easing.OutCubic
         }
       }
@@ -975,11 +1181,11 @@ PanelWindow {
           NumberAnimation {
             target: arrivalShift; property: "y"
             from: (island.bottomBar ? 1 : -1) * Style.space(10); to: 0
-            duration: Style.duration(220); easing.type: Easing.OutCubic
+            duration: Style.duration(260); easing.type: Easing.OutCubic
           }
           NumberAnimation {
             target: arrival; property: "opacity"; from: 0; to: 1
-            duration: Style.duration(220); easing.type: Easing.OutCubic
+            duration: Style.duration(260); easing.type: Easing.OutCubic
           }
         }
 
@@ -991,15 +1197,8 @@ PanelWindow {
           bar: island.bar
           item: island.leadItem
           nowSeconds: island.nowSeconds
-          expandedMode: island.expanded || island.waterfallVisible
+          expandedMode: false
           compact: island.compactLayout
-          groupCount: island.anchorEntry ? island.anchorEntry.groupCount : 1
-          groupExpanded: island.anchorEntry ? island.anchorEntry.groupExpanded : false
-          isGroupLead: island.anchorEntry ? island.anchorEntry.isGroupLead : false
-          onGroupToggleClicked: {
-            if (island.expanded && island.anchorEntry && island.anchorEntry.groupCount >= IslandModel.GROUP_THRESHOLD)
-              island.toggleGroup(island.anchorEntry.groupId)
-          }
         }
       }
 
@@ -1015,10 +1214,10 @@ PanelWindow {
         clip: true
 
         Behavior on height {
-          NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+          NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic }
         }
         Behavior on opacity {
-          NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+          NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
         }
 
         Rectangle {
@@ -1099,8 +1298,6 @@ PanelWindow {
       }
     }
 
-    // Drawn over the content so the border sits on the pill's edge; it fades
-    // in with the morph and out before the pill becomes the clock island.
     BorderSurface {
       anchors.fill: parent
       color: "transparent"
@@ -1108,16 +1305,17 @@ PanelWindow {
       borderSpec: island.borderSpec
       opacity: island.open ? 1 : 0
       Behavior on opacity {
-        NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic }
       }
     }
   }
 
-  // Unified equi-width scrollable waterfall container. Every card (including
-  // index 0, collapsed group stacks, and unfolded group cards) lives here so
-  // card #0 scrolls naturally with the stream instead of staying pinned.
+  // Single-source-of-truth waterfall container backed by a keyed ListModel +
+  // ListView. Card #0 morphs directly in place (zero pill handoff) and
+  // dismissing any card glides remaining cards cleanly via `displaced`.
   Item {
     id: waterfallHitArea
+    objectName: "waterfallHitArea"
     z: 15
     visible: island.waterfallVisible && island.entryCount > 0
     width: island.expandedWidth
@@ -1132,20 +1330,28 @@ PanelWindow {
       enabled: island.open && island.expanded
     }
 
-    Flickable {
+    ListView {
       id: waterfallFlick
       objectName: "waterfallFlick"
-      anchors.fill: parent
-      contentWidth: width
-      contentHeight: waterfallColumn.implicitHeight
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.leftMargin: -island.swipeMargin
+      anchors.rightMargin: -island.swipeMargin
+      spacing: island.cardGap
+      model: entryModel
       boundsBehavior: Flickable.StopAtBounds
-      interactive: island.waterfallScrollable && island.useUnifiedScroll
+      interactive: island.waterfallScrollable && island.expanded && !island.closingWaterfall
       clip: true
+      cacheBuffer: Style.space(2000)
 
-      onContentHeightChanged: {
-        if (island.pendingBottomScroll && contentHeight > 0) {
-          contentY = Math.max(0, contentHeight - height)
-          island.pendingBottomScroll = false
+      displaced: Transition {
+        NumberAnimation {
+          properties: "y"
+          duration: Style.duration(300)
+          easing.type: Easing.Bezier
+          easing.bezierCurve: Style.easeOut
         }
       }
 
@@ -1154,187 +1360,329 @@ PanelWindow {
         stepHeight: Style.space(56)
       }
 
-      Column {
-        id: waterfallColumn
-        objectName: "waterfallColumn"
+      delegate: Item {
+        id: cardDelegate
+        objectName: "waterfallCardDelegate"
+
+        required property int index
+        required property string entryId
+        required property string kind
+        required property string groupId
+        required property int groupCount
+        required property bool groupExpanded
+        required property bool isGroupLead
+        required property int groupMemberIndex
+        required property string revision
+
+        readonly property var entry: {
+          let _rev = revision
+          return island.entryMap[entryId] || null
+        }
+        readonly property int distFromAnchor: island.bottomBar
+          ? Math.max(0, entryModel.count - 1 - index)
+          : index
+        readonly property bool isAnchorCard: distFromAnchor === 0
+        readonly property bool isCollapsedGroup: kind === "group"
+        readonly property bool isExpandedGroupMember: groupExpanded && groupMemberIndex > 0
+        readonly property bool critical: !!(entry && entry.item && entry.item.urgency === IslandModel.CRITICAL)
+        readonly property bool kbFocused: island.keyboardActive && island.focusedIndex === index
+        property bool cardShown: false
+
+        // Two-finger horizontal swipe-to-dismiss state (left or right).
+        property real swipeX: 0
+        property bool swipeDragging: false
+        property bool swipeDismissing: false
+        property int swipeDir: 0
+        readonly property real swipeThreshold: Math.min(Style.space(110), island.expandedWidth * 0.22)
+        readonly property real swipeFade: swipeDismissing
+          ? 0
+          : Math.max(0.25, 1 - Math.abs(swipeX) / (island.expandedWidth * 0.65))
+
+        function applySwipeDelta(dx) {
+          if (swipeDismissing || !island.expanded || island.closingWaterfall) return false
+          swipeSnapTimer.stop()
+          swipeDragging = true
+          let maxSlide = island.expandedWidth + Style.space(64)
+          swipeX = Math.max(-maxSlide, Math.min(maxSlide, swipeX + dx))
+          if (Math.abs(swipeX) >= swipeThreshold) {
+            commitSwipeDismiss(swipeX >= 0 ? 1 : -1)
+            return true
+          }
+          swipeSnapTimer.restart()
+          return false
+        }
+
+        function cancelSwipe() {
+          swipeSnapTimer.stop()
+          if (!swipeDismissing) {
+            swipeDragging = false
+            swipeX = 0
+          }
+        }
+
+        function commitSwipeDismiss(dir) {
+          if (swipeDismissing) return
+          swipeSnapTimer.stop()
+          swipeDragging = false
+          swipeDir = dir >= 0 ? 1 : -1
+          swipeDismissing = true
+          swipeX = swipeDir * (island.expandedWidth + Style.space(56))
+          if (Style.duration(1) === 0) {
+            island.dismissEntry(cardDelegate.entry)
+          } else {
+            swipeCommitTimer.restart()
+          }
+        }
+
+        Component.onDestruction: {
+          if (island.activeSwipeDelegate === cardDelegate)
+            island.activeSwipeDelegate = null
+        }
+
+        Behavior on swipeX {
+          enabled: !cardDelegate.swipeDragging
+          NumberAnimation {
+            duration: Style.duration(220)
+            easing.type: Easing.Bezier
+            easing.bezierCurve: Style.easeOut
+          }
+        }
+
+        Timer {
+          id: swipeSnapTimer
+          interval: 260
+          onTriggered: cardDelegate.cancelSwipe()
+        }
+
+        Timer {
+          id: swipeCommitTimer
+          interval: Style.duration(220) + 15
+          onTriggered: island.dismissEntry(cardDelegate.entry)
+        }
+
+        readonly property real slotStep: island.uniformCardHeight + island.cardGap
+        readonly property real travel: isAnchorCard
+          ? 0
+          : (island.waterfallSettled && isExpandedGroupMember && groupId === island.lastExpandedGroupId
+              ? Math.min(Style.space(140), Math.max(1, groupMemberIndex) * Style.space(32))
+              : Math.min(island.waterfallViewportHeight, distFromAnchor * slotStep))
+
+        z: -distFromAnchor
         width: waterfallFlick.width
-        spacing: island.cardGap
+        height: island.uniformCardHeight + (isCollapsedGroup ? island.groupPeekRoom : 0)
 
-        Repeater {
-          id: waterfallRepeater
-          model: island.displayEntries
+        function syncReveal() {
+          let want = island.expanded && !island.closingWaterfall
+          if (isAnchorCard) {
+            staggerTimer.stop()
+            cardShown = true
+            return
+          }
+          let staggerCount = Math.max(1, entryModel.count - 1)
+          let staggerPos = Math.max(0, distFromAnchor - 1)
+          let baseDelay = IslandModel.staggerDelay(staggerPos, staggerCount, want)
+          let leadIn = want && island.openingFromClock ? 90 : 0
+          let delay = Style.duration(baseDelay + leadIn)
+          if (delay <= 0 || (want && island.waterfallSettled)) {
+            staggerTimer.stop()
+            cardShown = want
+          } else {
+            staggerTimer.interval = delay
+            staggerTimer.restart()
+          }
+        }
 
-          Item {
-            id: cardDelegate
-            required property var modelData
-            required property int index
-
-            readonly property int distFromAnchor: island.bottomBar
-              ? Math.max(0, island.entryCount - 1 - index)
-              : index
-            readonly property bool isAnchorCard: distFromAnchor === 0
-            readonly property bool isCollapsedGroup: !!(modelData && modelData.kind === "group")
-            readonly property bool isExpandedGroupMember: !!(modelData && modelData.groupExpanded && modelData.groupMemberIndex > 0)
-            readonly property bool critical: !!(modelData && modelData.item && modelData.item.urgency === IslandModel.CRITICAL)
-            readonly property bool kbFocused: island.keyboardActive && island.focusedIndex === index
-            property bool cardShown: false
-
-            // Distance back to the anchor card so cards emerge directly from
-            // behind card #0 on open and pour directly back into it on close.
-            readonly property real travel: Math.max(0, Math.min(waterfallFlick.height, island.bottomBar
-              ? Math.max(0, waterfallColumn.implicitHeight - (y + cardHeight))
-              : Math.max(0, y)))
-            readonly property real cardHeight: Math.max(
-              Style.space(62),
-              Math.ceil(entryCardBody.implicitHeight + island.cardPadY * 2))
-
-            z: -distFromAnchor
-            // 100% equi-width across every card, collapsed group, and unfolded item.
-            width: waterfallColumn.width
-            height: cardHeight + (isCollapsedGroup ? island.groupPeekRoom : 0)
-
-            function syncReveal() {
-              let want = island.expanded && !island.closingWaterfall
-              if (isAnchorCard) {
-                staggerTimer.stop()
-                cardShown = want
-                return
-              }
-              let staggerCount = Math.max(1, island.entryCount - 1)
-              let staggerPos = Math.max(0, distFromAnchor - 1)
-              let baseDelay = IslandModel.staggerDelay(staggerPos, staggerCount, want)
-              // When summoning directly from the resting clock, give the clock
-              // pill an 80ms head-start to widen before cards pour out beneath it.
-              let leadIn = want && island.openingFromClock ? 80 : 0
-              let delay = Style.duration(baseDelay + leadIn)
-              if (delay <= 0 || (want && island.waterfallSettled)) {
-                staggerTimer.stop()
-                cardShown = want
-              } else {
-                staggerTimer.interval = delay
-                staggerTimer.restart()
-              }
+        Component.onCompleted: {
+          island.delegateCreateCount += 1
+          if (isAnchorCard) {
+            cardShown = true
+            return
+          }
+          if (island.expanded && !island.closingWaterfall) {
+            if (Style.duration(1) === 0) {
+              cardShown = true
+            } else if (island.waterfallSettled && isExpandedGroupMember
+                       && groupId === island.lastExpandedGroupId) {
+              staggerTimer.interval = Style.duration(
+                Math.min(groupMemberIndex, 5) * IslandModel.GROUP_STAGGER_IN_MS)
+              staggerTimer.restart()
+            } else if (island.waterfallSettled) {
+              cardShown = true
+            } else {
+              Qt.callLater(syncReveal)
             }
+          }
+        }
 
-            Component.onCompleted: {
-              if (isAnchorCard) {
-                cardShown = island.expanded && !island.closingWaterfall
-                return
-              }
-              if (island.expanded && !island.closingWaterfall) {
-                if (Style.duration(1) === 0) {
-                  cardShown = true
-                } else if (island.waterfallSettled && isExpandedGroupMember
-                           && modelData.groupId === island.lastExpandedGroupId) {
-                  // Newly unfolded individual cards cascade out cleanly.
-                  staggerTimer.interval = Style.duration(
-                    Math.min(modelData.groupMemberIndex, 5) * IslandModel.GROUP_STAGGER_IN_MS)
-                  staggerTimer.restart()
-                } else if (island.waterfallSettled) {
-                  cardShown = true
-                } else {
-                  Qt.callLater(syncReveal)
+        Connections {
+          target: island
+          function onExpandedChanged() { cardDelegate.syncReveal() }
+          function onClosingWaterfallChanged() { cardDelegate.syncReveal() }
+        }
+
+        Timer {
+          id: staggerTimer
+          repeat: false
+          onTriggered: cardDelegate.cardShown = island.expanded && !island.closingWaterfall
+        }
+
+        // Unified motion wrapper moves both the card surface and any collapsed
+        // group peek layers together through waterfall cascade and swipe-out.
+        Item {
+          id: cardMotionLayer
+          width: island.expandedWidth
+          height: parent.height
+          x: Math.round((parent.width - width) / 2)
+          opacity: (cardDelegate.isAnchorCard ? 1 : (cardDelegate.cardShown ? 1 : 0))
+            * cardDelegate.swipeFade
+          scale: cardDelegate.isAnchorCard ? 1 : (cardDelegate.cardShown ? 1 : 0.95)
+          transform: [
+            Translate { x: cardDelegate.swipeX },
+            Translate {
+              y: cardDelegate.isAnchorCard
+                ? 0
+                : (cardDelegate.cardShown ? 0 : (island.bottomBar ? 1 : -1) * cardDelegate.travel)
+              Behavior on y {
+                NumberAnimation {
+                  duration: cardDelegate.cardShown ? Style.duration(380) : Style.duration(280)
+                  easing.type: Easing.Bezier
+                  easing.bezierCurve: Style.easeOut
                 }
               }
             }
+          ]
 
-            Connections {
-              target: island
-              function onExpandedChanged() { cardDelegate.syncReveal() }
-              function onClosingWaterfallChanged() { cardDelegate.syncReveal() }
+          Behavior on opacity {
+            NumberAnimation {
+              duration: cardDelegate.swipeDismissing
+                ? Style.duration(200)
+                : (cardDelegate.cardShown ? Style.duration(200) : Style.duration(240))
+              easing.type: Easing.OutCubic
             }
-
-            Timer {
-              id: staggerTimer
-              repeat: false
-              onTriggered: cardDelegate.cardShown = island.expanded && !island.closingWaterfall
+          }
+          Behavior on scale {
+            NumberAnimation {
+              duration: cardDelegate.cardShown ? Style.duration(360) : Style.duration(240)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
             }
+          }
 
-            // Subtle physical stacked peek edges behind collapsed group cards.
-            Repeater {
-              model: cardDelegate.isCollapsedGroup ? 2 : 0
+          // Subtle physical stacked peek edges behind collapsed group cards.
+          Repeater {
+            model: cardDelegate.isCollapsedGroup ? 2 : 0
 
-              BorderSurface {
-                required property int index
-                readonly property int depth: index + 1
-                z: -depth
-                visible: cardDelegate.cardShown && (!cardDelegate.isAnchorCard || island.useUnifiedScroll)
-                opacity: cardDelegate.cardShown ? 0.92 : 0
-                width: Math.max(1, cardSurface.width - 2 * Style.space(10) * depth)
-                height: cardSurface.height
-                x: Math.round((parent.width - width) / 2)
-                y: cardSurface.y + (island.bottomBar ? -1 : 1) * Style.space(5) * depth
-                radius: island.cardRadius
-                color: cardSurface.color
-                borderSpec: island.stackBorderSpec
-
-                Rectangle {
-                  anchors.fill: parent
-                  radius: parent.radius
-                  color: Qt.rgba(island.bar.background.r, island.bar.background.g, island.bar.background.b,
-                                 0.28 * depth)
-                }
-              }
-            }
-
-            Rectangle {
-              id: cardSurface
-              width: parent.width
-              height: cardDelegate.cardHeight
-              y: cardDelegate.isCollapsedGroup && island.bottomBar ? island.groupPeekRoom : 0
-              radius: island.cardRadius
-              color: Qt.rgba(island.bar.background.r, island.bar.background.g, island.bar.background.b, 1)
-              clip: true
-              // Anchor card swaps invisibly with `pill` when settled so scrolling
-              // moves index 0 with zero jump and morphing uses `pill`.
-              visible: !cardDelegate.isAnchorCard || island.useUnifiedScroll
-              opacity: cardDelegate.isAnchorCard
-                ? (island.useUnifiedScroll ? 1 : 0)
-                : (cardDelegate.cardShown ? 1 : 0)
-              scale: cardDelegate.isAnchorCard ? 1 : (cardDelegate.cardShown ? 1 : 0.96)
-              transform: Translate {
-                y: cardDelegate.isAnchorCard
-                  ? 0
-                  : (cardDelegate.cardShown ? 0 : (island.bottomBar ? 1 : -1) * cardDelegate.travel)
-                Behavior on y {
-                  NumberAnimation {
-                    duration: cardDelegate.cardShown ? Style.duration(240) : Style.duration(140)
-                    easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut
-                  }
-                }
-              }
+            BorderSurface {
+              required property int index
+              readonly property int depth: index + 1
+              z: -depth
+              visible: cardDelegate.isAnchorCard ? island.anchorMorphOpen : cardDelegate.cardShown
+              opacity: visible ? 0.92 : 0
+              width: Math.max(1, cardSurface.width - 2 * Style.space(10) * depth)
+              height: cardSurface.height
+              x: Math.round((parent.width - width) / 2)
+              y: cardSurface.y + (island.bottomBar ? -1 : 1) * Style.space(5) * depth
+              radius: cardSurface.radius
+              color: cardSurface.color
+              borderSpec: island.stackBorderSpec
 
               Behavior on opacity {
-                NumberAnimation {
-                  duration: cardDelegate.cardShown ? Style.duration(75) : Style.duration(130)
-                  easing.type: Easing.OutCubic
-                }
-              }
-              Behavior on scale {
-                NumberAnimation {
-                  duration: cardDelegate.cardShown ? Style.duration(220) : Style.duration(130)
-                  easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut
-                }
+                NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic }
               }
 
-              CardTint {
-                critical: cardDelegate.critical
-                hovered: cardPointer.containsMouse || cardDelegate.kbFocused
-                marked: hovered
-              }
-
-              MouseArea {
-                id: cardPointer
+              Rectangle {
                 anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                cursorShape: Qt.PointingHandCursor
-                onClicked: function(mouse) {
-                  if (!island.clickable || !island.expanded || !cardDelegate.cardShown) return
-                  if (mouse.button === Qt.LeftButton)
-                    island.activateEntry(cardDelegate.modelData)
-                  else
-                    island.dismissEntry(cardDelegate.modelData)
+                radius: parent.radius
+                color: Qt.rgba(island.bar.background.r, island.bar.background.g, island.bar.background.b,
+                               0.28 * depth)
+              }
+            }
+          }
+
+          Rectangle {
+            id: cardSurface
+            objectName: "waterfallCardSurface"
+            readonly property real targetWidth: cardDelegate.isAnchorCard
+              ? (!island.anchorMorphOpen
+                  ? island.anchorStartWidth
+                  : (!island.expanded && !island.closingWaterfall && !island.panelMode
+                      ? island.stackWidth
+                      : island.expandedWidth))
+              : island.expandedWidth
+            readonly property real targetHeight: cardDelegate.isAnchorCard && !island.anchorMorphOpen
+              ? island.anchorStartHeight
+              : island.uniformCardHeight
+            width: targetWidth
+            height: targetHeight
+            x: Math.round((parent.width - width) / 2)
+            y: cardDelegate.isAnchorCard && !island.anchorMorphOpen && island.bottomBar
+              ? (parent.height - height)
+              : (cardDelegate.isCollapsedGroup && island.bottomBar ? island.groupPeekRoom : 0)
+            radius: cardDelegate.isAnchorCard && !island.anchorMorphOpen
+              ? island.anchorStartRadius
+              : island.cardRadius
+            color: Qt.rgba(island.bar.background.r, island.bar.background.g, island.bar.background.b, 1)
+            clip: true
+
+            Behavior on width {
+              enabled: cardDelegate.isAnchorCard
+              NumberAnimation {
+                duration: island.anchorMorphOpen ? Style.duration(340) : Style.duration(260)
+                easing.type: Easing.Bezier
+                easing.bezierCurve: Style.easeOut
+              }
+            }
+            Behavior on height {
+              enabled: cardDelegate.isAnchorCard
+              NumberAnimation {
+                duration: island.anchorMorphOpen ? Style.duration(340) : Style.duration(260)
+                easing.type: Easing.Bezier
+                easing.bezierCurve: Style.easeOut
+              }
+            }
+            Behavior on radius {
+              enabled: cardDelegate.isAnchorCard
+              NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic }
+            }
+
+            CardTint {
+              critical: cardDelegate.critical
+              hovered: cardPointer.containsMouse || cardDelegate.kbFocused
+              marked: hovered
+              opacity: !cardDelegate.isAnchorCard || island.anchorMorphOpen ? 1 : 0
+              Behavior on opacity { NumberAnimation { duration: Style.duration(180) } }
+            }
+
+            MouseArea {
+              id: cardPointer
+              anchors.fill: parent
+              hoverEnabled: true
+              acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+              cursorShape: Qt.PointingHandCursor
+              onClicked: function(mouse) {
+                if (!island.clickable || !island.expanded || !cardDelegate.cardShown || cardDelegate.swipeDismissing)
+                  return
+                if (mouse.button === Qt.LeftButton)
+                  island.activateEntry(cardDelegate.entry)
+                else
+                  island.dismissEntry(cardDelegate.entry)
+              }
+            }
+
+            // Inner layout box keeps fixed expandedWidth so text never reflows
+            // while card #0 morphs out from or back into the clock pill.
+            Item {
+              anchors.horizontalCenter: parent.horizontalCenter
+              anchors.verticalCenter: parent.verticalCenter
+              width: island.expandedWidth
+              height: island.uniformCardHeight
+              opacity: !cardDelegate.isAnchorCard
+                ? 1
+                : (island.anchorMorphOpen && cardSurface.width >= island.expandedWidth * 0.72 ? 1 : 0)
+              Behavior on opacity {
+                NumberAnimation {
+                  duration: island.anchorMorphOpen ? Style.duration(180) : Style.duration(100)
+                  easing.type: Easing.OutCubic
                 }
               }
 
@@ -1346,31 +1694,35 @@ PanelWindow {
                 anchors.leftMargin: island.cardPadX
                 anchors.rightMargin: island.cardPadX
                 bar: island.bar
-                item: cardDelegate.modelData ? cardDelegate.modelData.item : null
+                item: cardDelegate.entry ? cardDelegate.entry.item : null
                 nowSeconds: island.nowSeconds
                 expandedMode: true
                 compact: island.compactLayout
-                groupCount: cardDelegate.modelData ? cardDelegate.modelData.groupCount : 1
-                groupExpanded: cardDelegate.modelData ? cardDelegate.modelData.groupExpanded : false
-                isGroupLead: cardDelegate.modelData ? cardDelegate.modelData.isGroupLead : false
+                groupCount: cardDelegate.groupCount
+                groupExpanded: cardDelegate.groupExpanded
+                isGroupLead: cardDelegate.isGroupLead
                 showDismiss: cardPointer.containsMouse || cardDelegate.kbFocused
                 onGroupToggleClicked: {
-                  if (island.clickable && cardDelegate.modelData)
-                    island.toggleGroup(cardDelegate.modelData.groupId)
+                  if (island.clickable && cardDelegate.entry)
+                    island.toggleGroup(cardDelegate.groupId)
                 }
                 onDismissClicked: {
-                  if (island.clickable && cardDelegate.modelData)
-                    island.dismissEntry(cardDelegate.modelData)
+                  if (island.clickable && cardDelegate.entry)
+                    island.dismissEntry(cardDelegate.entry)
                 }
               }
+            }
 
-              BorderSurface {
-                anchors.fill: parent
-                color: "transparent"
-                radius: cardSurface.radius
-                borderSpec: cardDelegate.kbFocused
-                  ? Border.flat(Commons.Color.accent, island.borderWidth)
-                  : island.borderSpecFor(cardDelegate.modelData ? cardDelegate.modelData.item : null)
+            BorderSurface {
+              anchors.fill: parent
+              color: "transparent"
+              radius: cardSurface.radius
+              borderSpec: cardDelegate.kbFocused
+                ? Border.flat(Commons.Color.accent, island.borderWidth)
+                : island.borderSpecFor(cardDelegate.entry ? cardDelegate.entry.item : null)
+              opacity: !cardDelegate.isAnchorCard || island.anchorMorphOpen ? 1 : 0
+              Behavior on opacity {
+                NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic }
               }
             }
           }
@@ -1378,9 +1730,24 @@ PanelWindow {
       }
     }
 
+    // Stationary MouseArea (acceptedButtons: Qt.NoButton, hoverEnabled: false)
+    // receives all wheel events including purely horizontal swipes and
+    // zero-delta Qt.ScrollBegin/Qt.ScrollEnd boundaries while letting clicks,
+    // hover, and vertical scroll pass straight through to cards and ListView.
+    MouseArea {
+      id: waterfallSwipeArea
+      objectName: "waterfallSwipeArea"
+      anchors.fill: parent
+      z: 50
+      enabled: island.open && island.expanded && !island.closingWaterfall
+      acceptedButtons: Qt.NoButton
+      hoverEnabled: false
+      onWheel: function(wheel) { island.handleWaterfallWheel(wheel) }
+    }
+
     // Keep the scroll thumb fixed to the viewport, outside the moving content.
     Rectangle {
-      visible: island.waterfallScrollable && island.useUnifiedScroll
+      visible: island.waterfallScrollable && island.expanded && !island.closingWaterfall
       width: Style.space(3)
       radius: width / 2
       anchors.right: parent.right
@@ -1422,10 +1789,10 @@ PanelWindow {
       opacity: island.expanded && !island.closingWaterfall && (island.waterfallSettled || Style.reduceMotion) ? 1 : 0
       scale: island.expanded && !island.closingWaterfall ? 1 : 0.96
       transform: Translate {
-        y: island.expanded && !island.closingWaterfall ? 0 : (island.bottomBar ? 1 : -1) * Style.space(10)
+        y: island.expanded && !island.closingWaterfall ? 0 : (island.bottomBar ? 1 : -1) * Style.space(12)
         Behavior on y {
           NumberAnimation {
-            duration: island.expanded ? Style.duration(220) : Style.duration(110)
+            duration: island.expanded ? Style.duration(320) : Style.duration(160)
             easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut
           }
         }
@@ -1433,13 +1800,13 @@ PanelWindow {
 
       Behavior on opacity {
         NumberAnimation {
-          duration: island.expanded ? Style.duration(200) : Style.duration(100)
+          duration: island.expanded ? Style.duration(280) : Style.duration(160)
           easing.type: Easing.OutCubic
         }
       }
       Behavior on scale {
         NumberAnimation {
-          duration: island.expanded ? Style.duration(200) : Style.duration(100)
+          duration: island.expanded ? Style.duration(280) : Style.duration(160)
           easing.type: Easing.OutCubic
         }
       }

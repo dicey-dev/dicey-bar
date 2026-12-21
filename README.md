@@ -82,16 +82,17 @@ widget plugins rather than from Dicey Bar itself.
   [Displays panel](#displays-panel).
 - **Notification island & waterfall center.** Expands the center (clock) pill
   when a notification arrives, indicating total waiting notifications whenever
-  more than one sits in your inbox. At rest, a luminous Meniscus edge highlight
-  and inline count chip show unseen vs. seen volume inside the bar height. Open
-  the equi-width, unpinned scrollable waterfall anytime via `SUPER+CTRL+,`,
-  `SUPER+N` (shown in `SUPER+K`), `4-finger swipe up`, two-finger scroll down
-  on the clock, or clicking the count chip; repeated messages from one app group
-  into stacks that unfold into individual cards, and closing runs a reversed
-  waterfall back into the clock. Toggle **Blur** right in the waterfall dock
-  (persisted as `"notificationBackdropBlur"` in `shell.json`) to blur the
-  desktop while the panel is open, or set `"notificationIsland": false` to
-  disable the island.
+  more than one sits in your inbox. At rest, a feathered Meniscus edge highlight
+  and borderless inline count show unseen vs. seen volume inside the bar height.
+  Open the uniform-thickness, unpinned scrollable waterfall anytime via
+  `SUPER+CTRL+,`, `SUPER+N` (shown in `SUPER+K`), `4-finger swipe up`,
+  two-finger scroll down on the clock, or clicking the count; repeated messages
+  from one app group into stacks that unfold into individual cards, two-finger
+  swipe left/right on a hovered card or group slides it away, and closing runs a
+  reversed waterfall back into the clock. Toggle **Blur** right in the waterfall
+  dock (persisted as `"notificationBackdropBlur"` in `shell.json`) for an
+  on-demand 3-pass frosted glass blur while the panel is open, or set
+  `"notificationIsland": false` to disable the island.
 - **Plain-text rendering.** Window titles, tray tooltips and command output are
   always drawn as plain text, never as rich text or markup.
 
