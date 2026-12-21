@@ -74,12 +74,19 @@ Item {
     }
   }
   readonly property bool isCollapsedGroup: kind === "group"
+  // Honest stack depth: 2 items -> 1 peek lip (2 cards total), 3 items -> 2 lips
+  // (3 cards total), >3 items -> 2 lips (3 cards total) + centered overflow dots.
+  readonly property int peekLipCount: isCollapsedGroup ? Math.max(0, Math.min(2, groupCount - 1)) : 0
+  readonly property bool hasGroupOverflow: isCollapsedGroup && groupCount > 3
+  readonly property real lipStep: Style.space(5)
+  readonly property real overflowIndicatorRoom: hasGroupOverflow ? Style.space(10) : 0
+  readonly property real effectivePeekRoom: isCollapsedGroup ? (peekLipCount * lipStep + overflowIndicatorRoom) : 0
   readonly property bool isGroupTopVisual: groupExpanded && (bottomBar ? groupMemberIndex >= groupCount - 1 : groupMemberIndex === 0)
   readonly property bool isGroupBottomVisual: groupExpanded && (bottomBar ? groupMemberIndex === 0 : groupMemberIndex >= groupCount - 1)
   readonly property bool critical: !!(entry && entry.item && entry.item.urgency === IslandModel.CRITICAL)
   readonly property bool kbFocused: !!(controller && controller.keyboardActive && controller.focusedId === entryId)
   readonly property real cardHeight: Math.max(minCardHeight, Math.ceil(entryCardBody.implicitHeight + cardPadY * 2))
-  readonly property real surfaceSlotHeight: cardHeight + (isCollapsedGroup ? groupPeekRoom : 0)
+  readonly property real surfaceSlotHeight: cardHeight + effectivePeekRoom
 
   // Viewport-relative rank so closing a scrolled list collapses the visible
   // cards smoothly in place without jumping contentY back to the top.
@@ -194,7 +201,26 @@ Item {
     }
   }
 
-  Component.onCompleted: delegateCreated()
+  // Retargetable smooth vertical glide for variable-height ListView delegates.
+  // Unlike ListView.displaced (which freezes destination.y before newly inserted
+  // variable-height delegates resolve text layout), Behavior on y retargets cleanly
+  // to the exact post-layout position with zero overlap.
+  property bool _layoutReady: false
+  Behavior on y {
+    enabled: cardDelegate._layoutReady
+      && !Style.reduceMotion
+      && !!(cardDelegate.controller && cardDelegate.controller.panelActive)
+    NumberAnimation {
+      duration: Style.duration(200)
+      easing.type: Easing.Bezier
+      easing.bezierCurve: Style.easeOut
+    }
+  }
+
+  Component.onCompleted: {
+    delegateCreated()
+    Qt.callLater(function() { if (cardDelegate) cardDelegate._layoutReady = true })
+  }
   Component.onDestruction: {
     swipeReleaseAnim.stop()
     if (swipeDismissing && _pendingDismissKeys.length > 0) {
@@ -252,7 +278,7 @@ Item {
     width: cardDelegate.expandedWidth
     height: cardDelegate.cardHeight
     x: Math.round((parent.width - width) / 2)
-    y: cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.groupPeekRoom : 0
+    y: cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.effectivePeekRoom : 0
     radius: cardDelegate.cardRadius
     color: cardDelegate.swipeArmed
       ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.18)
@@ -303,14 +329,16 @@ Item {
 
     // Subtle stacked peek edges clipped strictly to the exposed lip outside
     // cardSurface so translucent glass cards never show inner overlap seams.
+    // Count matches real stack size: 2 items -> 1 lip (2 cards), 3+ -> 2 lips (3 cards).
     Repeater {
-      model: cardDelegate.isCollapsedGroup ? 2 : 0
+      model: cardDelegate.peekLipCount
 
       Item {
         id: peekClip
+        objectName: "groupPeekLip"
         required property int index
         readonly property int depth: index + 1
-        readonly property real lipStep: Style.space(5)
+        readonly property real lipStep: cardDelegate.lipStep
         readonly property real seamOverlap: depth === 1 ? 1 : 0
         z: -depth
         visible: cardDelegate.trackP > 0.25
@@ -338,6 +366,34 @@ Item {
       }
     }
 
+    // Subtle 3-dot overflow indicator beneath the 3rd stacked card when a
+    // collapsed group holds more than 3 notifications (4+).
+    Row {
+      id: groupOverflowDots
+      objectName: "groupOverflowIndicator"
+      visible: cardDelegate.hasGroupOverflow && cardDelegate.trackP > 0.25
+      opacity: Math.max(0, Math.min(1, (cardDelegate.trackP - 0.25) / 0.55))
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: cardDelegate.bottomBar
+        ? Math.round((cardDelegate.overflowIndicatorRoom - height) / 2)
+        : Math.round(cardSurface.y + cardSurface.height + cardDelegate.peekLipCount * cardDelegate.lipStep
+                     + (cardDelegate.overflowIndicatorRoom - height) / 2 + Style.space(1))
+      spacing: Style.space(5)
+
+      Repeater {
+        model: 3
+        Rectangle {
+          required property int index
+          anchors.verticalCenter: parent.verticalCenter
+          width: index === 1 ? Style.space(4) : Style.space(3)
+          height: width
+          radius: width / 2
+          color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b,
+                         index === 1 ? 0.82 : 0.48)
+        }
+      }
+    }
+
     Rectangle {
       id: cardSurface
       objectName: "waterfallCardSurface"
@@ -350,7 +406,7 @@ Item {
       x: Math.round((parent.width - width) / 2)
       y: cardDelegate.isVisualAnchor && cardDelegate.bottomBar
         ? (parent.height - height)
-        : (cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.groupPeekRoom : 0)
+        : (cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.effectivePeekRoom : 0)
       radius: cardDelegate.isVisualAnchor
         ? (cardDelegate.anchorStartRadius + (cardDelegate.cardRadius - cardDelegate.anchorStartRadius) * cardDelegate.trackP)
         : cardDelegate.cardRadius
