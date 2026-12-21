@@ -567,7 +567,9 @@ PanelWindow {
   surfaceFormat.opaque: false
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.namespace: "dicey-bar-island"
-  WlrLayershell.layer: WlrLayer.Top
+  // Keep the island strictly above NotificationBackdrop (WlrLayer.Top) so the
+  // backdrop never steals clicks from cards/dock buttons or blurs the island.
+  WlrLayershell.layer: WlrLayer.Overlay
   // Never grab keyboard focus when closed, single, or compact stack.
   WlrLayershell.keyboardFocus: island.open && !island.closingWaterfall && (island.expanded || island.emptyPanel)
     ? (island.focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive)
@@ -795,6 +797,7 @@ PanelWindow {
     MouseArea {
       id: leadPointer
       anchors.fill: parent
+      enabled: !island.emptyPanel
       hoverEnabled: true
       acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
       cursorShape: island.emptyPanel ? Qt.ArrowCursor : Qt.PointingHandCursor
@@ -802,9 +805,13 @@ PanelWindow {
         if (island.emptyPanel || !island.leadItem || !island.clickable) return
         if (mouse.button === Qt.LeftButton) {
           if (island.mode === "stack") island.expandWaterfall()
+          else if (island.expanded && island.anchorEntry && island.anchorEntry.kind === "group")
+            island.toggleGroup(island.anchorEntry.groupId)
           else island.bar.activateIsland(island.leadItem.key)
         } else {
-          island.bar.dismissIsland(island.leadItem.key, island.expanded)
+          if (island.expanded && island.anchorEntry && island.anchorEntry.kind === "group")
+            island.dismissEntry(island.anchorEntry)
+          else island.bar.dismissIsland(island.leadItem.key, island.expanded)
         }
       }
     }
@@ -852,6 +859,7 @@ PanelWindow {
         spacing: Style.space(8)
 
         Rectangle {
+          objectName: "emptyDndBtn"
           anchors.verticalCenter: parent.verticalCenter
           width: emptyDndText.implicitWidth + Style.space(14)
           height: Style.space(24)
@@ -879,6 +887,7 @@ PanelWindow {
         }
 
         Rectangle {
+          objectName: "emptyBlurBtn"
           visible: typeof island.bar.toggleNotificationBackdropBlur === "function"
           anchors.verticalCenter: parent.verticalCenter
           width: emptyBlurText.implicitWidth + Style.space(14)
@@ -987,6 +996,10 @@ PanelWindow {
           groupCount: island.anchorEntry ? island.anchorEntry.groupCount : 1
           groupExpanded: island.anchorEntry ? island.anchorEntry.groupExpanded : false
           isGroupLead: island.anchorEntry ? island.anchorEntry.isGroupLead : false
+          onGroupToggleClicked: {
+            if (island.expanded && island.anchorEntry && island.anchorEntry.groupCount >= IslandModel.GROUP_THRESHOLD)
+              island.toggleGroup(island.anchorEntry.groupId)
+          }
         }
       }
 
@@ -1438,6 +1451,7 @@ PanelWindow {
 
         // DND toggle pill
         Rectangle {
+          objectName: "dockDndBtn"
           visible: typeof island.bar.toggleDnd === "function"
           anchors.verticalCenter: parent.verticalCenter
           width: Style.space(24)
@@ -1465,12 +1479,13 @@ PanelWindow {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: if (island.clickable && typeof island.bar.toggleDnd === "function") island.bar.toggleDnd()
+            onClicked: if (island.expanded && !island.closingWaterfall && typeof island.bar.toggleDnd === "function") island.bar.toggleDnd()
           }
         }
 
         // One-click backdrop blur toggle persisted to shell.json
         Rectangle {
+          objectName: "dockBlurBtn"
           visible: typeof island.bar.toggleNotificationBackdropBlur === "function"
           anchors.verticalCenter: parent.verticalCenter
           width: blurDockText.implicitWidth + Style.space(12)
@@ -1500,7 +1515,7 @@ PanelWindow {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: if (island.clickable && typeof island.bar.toggleNotificationBackdropBlur === "function") island.bar.toggleNotificationBackdropBlur()
+            onClicked: if (island.expanded && !island.closingWaterfall && typeof island.bar.toggleNotificationBackdropBlur === "function") island.bar.toggleNotificationBackdropBlur()
           }
         }
 
@@ -1544,7 +1559,7 @@ PanelWindow {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: if (island.clickable) island.handleClearAllClick()
+            onClicked: if (island.expanded && !island.closingWaterfall) island.handleClearAllClick()
           }
         }
 
@@ -1609,7 +1624,7 @@ PanelWindow {
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             cursorShape: Qt.PointingHandCursor
-            onClicked: if (island.clickable) island.collapseWaterfall()
+            onClicked: if (island.expanded && !island.closingWaterfall) island.collapseWaterfall()
           }
         }
       }

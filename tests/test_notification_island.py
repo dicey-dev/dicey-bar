@@ -1114,6 +1114,19 @@ Item {
             island.screenHeight = 900
             wait(20)
 
+            // Dock DND and Blur buttons must be directly clickable when waterfall is open.
+            var dockDnd = findChildByProp(island, "objectName", "dockDndBtn")
+            var dockBlur = findChildByProp(island, "objectName", "dockBlurBtn")
+            verify(dockDnd !== null && dockBlur !== null)
+            verify(!mockBar.islandDnd)
+            verify(!mockBar.notificationBackdropBlur)
+            mouseClick(dockDnd, dockDnd.width / 2, dockDnd.height / 2, Qt.LeftButton)
+            verify(mockBar.islandDnd)
+            mouseClick(dockBlur, dockBlur.width / 2, dockBlur.height / 2, Qt.LeftButton)
+            verify(mockBar.notificationBackdropBlur)
+            mockBar.islandDnd = false
+            mockBar.notificationBackdropBlur = false
+
             // First Esc folds the expanded group before closing the panel.
             keyClick(Qt.Key_Escape)
             wait(20)
@@ -1147,7 +1160,31 @@ Item {
             verify(!island.mapped)
             Style.reduceMotion = true
 
-            // Empty panel summon opens compact 420px pill and supports 'b' blur toggle.
+            // Clicking a sole collapsed group card (e.g. 2 omasnap items) must
+            // expand it into 2 individual cards.
+            var soleGroup = [
+                item("o2", "omasnap", "Screenshot saved", "773x150", 1),
+                item("o1", "omasnap", "Screenshot saved", "459x84", 1)
+            ]
+            mockBar.islandStack = soleGroup
+            mockBar.islandItem = soleGroup[0]
+            mockBar.islandPanelMode = true
+            mockBar.islandExpanded = true
+            mockBar.islandSerial++
+            wait(450)
+            compare(island.entryCount, 1)
+            compare(island.displayEntries[0].kind, "group")
+            mouseClick(island, island.width / 2, 40, Qt.LeftButton)
+            wait(40)
+            compare(island.entryCount, 2)
+            compare(island.displayEntries[0].kind, "card")
+            compare(island.displayEntries[1].kind, "card")
+            keyClick(Qt.Key_Escape)
+            wait(20)
+            keyClick(Qt.Key_Escape)
+            wait(80)
+
+            // Empty panel summon opens compact 420px pill; DND & Blur buttons clickable + 'b' key works.
             mockBar.islandStack = []
             mockBar.islandItem = null
             mockBar.islandPanelMode = true
@@ -1157,9 +1194,17 @@ Item {
             verify(island.open)
             compare(island.mode, "empty")
             compare(island.layoutWidth, 420)
+            var emptyDnd = findChildByProp(island, "objectName", "emptyDndBtn")
+            var emptyBlur = findChildByProp(island, "objectName", "emptyBlurBtn")
+            verify(emptyDnd !== null && emptyBlur !== null)
+            verify(!mockBar.islandDnd)
             verify(!mockBar.notificationBackdropBlur)
-            keyClick(Qt.Key_B)
+            mouseClick(emptyDnd, emptyDnd.width / 2, emptyDnd.height / 2, Qt.LeftButton)
+            verify(mockBar.islandDnd)
+            mouseClick(emptyBlur, emptyBlur.width / 2, emptyBlur.height / 2, Qt.LeftButton)
             verify(mockBar.notificationBackdropBlur)
+            keyClick(Qt.Key_B)
+            verify(!mockBar.notificationBackdropBlur)
             keyClick(Qt.Key_Escape)
             wait(80)
             verify(!island.open)
@@ -1193,6 +1238,10 @@ Item {
         self.assertIn("function keyboard(): string", daemon)
         self.assertIn("function toggle(): string", daemon)
         self.assertIn("dicey-bar-notification-backdrop", backdrop)
+        # Island must sit on Overlay above NotificationBackdrop (Top) so the
+        # full-screen backdrop never steals clicks or blurs the island itself.
+        self.assertIn("WlrLayershell.layer: WlrLayer.Top", backdrop)
+        self.assertIn("WlrLayershell.layer: WlrLayer.Overlay", ISLAND.read_text())
         self.assertIn("Toggle notification waterfall", bar_src)
         self.assertIn("releaseNotificationShortcuts", bar_src)
         # S1: gesture ownership must verify exact "ok" reply from hyprctl eval,
