@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "NotificationIslandModel.js"
 ISLAND = ROOT / "NotificationIsland.qml"
 CARD = ROOT / "NotificationIslandCard.qml"
+BACKDROP = ROOT / "NotificationBackdrop.qml"
 BAR = ROOT / "Bar.qml"
 SERVICE = ROOT / "notifications" / "NotificationService.qml"
 DAEMON = ROOT / "notifications" / "NotificationDaemon.qml"
@@ -212,6 +213,56 @@ TestCase {
         compare(IslandModel.staggerDelay(2, 3, false), 0)
         compare(IslandModel.staggerDelay(1, 3, false), IslandModel.STAGGER_OUT_MS)
         compare(IslandModel.staggerDelay(0, 3, false), 2 * IslandModel.STAGGER_OUT_MS)
+
+        // Panel mode empty and single-item waterfall modes.
+        compare(IslandModel.modeFor(true, 0, false, true), "empty")
+        compare(IslandModel.modeFor(true, 1, true, true), "open")
+        compare(IslandModel.targetWidth("empty", 120, 1920, 1.0), 380)
+
+        // Meniscus fraction + unseen tracking.
+        compare(IslandModel.meniscusFraction(0), 0)
+        compare(IslandModel.meniscusFraction(3), 0.5)
+        compare(IslandModel.meniscusFraction(9), 1)
+        compare(IslandModel.unseenCount(s, { n4: true, n3: true }), 2)
+        verify(!IslandModel.hasCriticalUnseen(s, {}))
+        var critStack = [IslandModel.row(entry("c1", 200, { app: "Battery", urgency: 2 }))]
+        verify(IslandModel.hasCriticalUnseen(critStack, {}))
+        verify(!IslandModel.hasCriticalUnseen(critStack, { c1: true }))
+
+        // Groupable displayEntries: 2+ from same sender collapse into a stack
+        // card and unfold into individual full-width cards with fold only on lead.
+        var groupedStack = [
+            IslandModel.row(entry("a1", 100, { app: "Signal" })),
+            IslandModel.row(entry("s3", 95, { app: "Slack", groupKey: "slack" })),
+            IslandModel.row(entry("s2", 90, { app: "Slack", groupKey: "slack" })),
+            IslandModel.row(entry("s1", 85, { app: "Slack", groupKey: "slack" })),
+            IslandModel.row(entry("b1", 80, { app: "Calendar" }))
+        ]
+        var collapsed = IslandModel.displayEntries(groupedStack, {}, false)
+        compare(collapsed.length, 3)
+        compare(collapsed[0].kind, "card")
+        compare(collapsed[1].kind, "group")
+        compare(collapsed[1].groupCount, 3)
+        compare(collapsed[1].item.key, "s3")
+        compare(collapsed[2].kind, "card")
+
+        var unfolded = IslandModel.displayEntries(groupedStack, { slack: true }, false)
+        compare(unfolded.length, 5)
+        compare(unfolded[1].kind, "card")
+        compare(unfolded[1].item.key, "s3")
+        verify(unfolded[1].groupExpanded)
+        verify(unfolded[1].isGroupLead)
+        compare(unfolded[2].kind, "card")
+        compare(unfolded[2].item.key, "s2")
+        verify(unfolded[2].groupExpanded)
+        verify(!unfolded[2].isGroupLead)
+        compare(unfolded[3].item.key, "s1")
+        verify(!unfolded[3].isGroupLead)
+
+        // Bottom bar reverses unified displayEntries so newest sits at bottom anchor.
+        var bottomEntries = IslandModel.displayEntries(groupedStack, {}, true)
+        compare(bottomEntries[bottomEntries.length - 1].item.key, "a1")
+        compare(bottomEntries[0].item.key, "b1")
     }
 
     function test_old_rows_are_not_news() {
@@ -406,15 +457,24 @@ class NotificationIslandTest(unittest.TestCase):
         fns = "\n\n".join(
             extract_qml_function(bar_src, sig)
             for sig in (
+                "function markInboxSeen(rows)",
+                "function markKeyUnseen(key)",
                 "function syncIslandPause()",
                 "function setIslandExpanded(expanded)",
                 "function onLocalNotificationArrived(entry)",
+                "function onLocalNotificationSilentArrived(entry)",
+                "function onLocalNotificationParked(key)",
                 "function onLocalNotificationClosed(key)",
                 "function readNotificationSnapshot(text)",
                 "function openIsland(fresh, kept)",
+                "function openNotificationPanel(source, targetScreen)",
+                "function toggleNotificationPanel(source, targetScreen)",
+                "function finishClosePanel()",
                 "function updateIslandStack(rows)",
                 "function closeIsland()",
                 "function dismissIsland(key, keepOpen)",
+                "function dismissGroup(keys)",
+                "function clearAllNotifications()",
                 "function activateIsland(key)",
                 "function setIslandHovered(window, hovered)",
             )
@@ -427,9 +487,15 @@ import "{MODEL.as_uri()}" as IslandModel
 Item {{
     id: root
     property bool islandEnabled: true
+    property bool barHidden: false
+    property bool vertical: false
+    property var islandInbox: []
+    property var islandSeenKeys: ({{}})
     property var islandItem: null
     property var islandStack: []
     property bool islandExpanded: false
+    property bool islandPanelMode: false
+    property int islandCloseSerial: 0
     property string islandScreen: ""
     property int islandSerial: 0
     property var islandSeen: null
@@ -439,6 +505,7 @@ Item {{
     property var invokedArgs: []
     property var dismissedKeys: []
     property var activatedKeys: []
+    property int clearedCount: 0
     property bool pausedState: false
 
     QtObject {{
@@ -449,6 +516,10 @@ Item {{
             root.dismissedKeys.push(key)
             root.onLocalNotificationClosed(key)
         }}
+        function dismissKeys(keys) {{
+            for (var i = 0; i < keys.length; i++) dismiss(keys[i])
+        }}
+        function clearAll() {{ root.clearedCount++ }}
         function activate(key) {{ root.activatedKeys.push(key) }}
     }}
 
@@ -532,7 +603,75 @@ Item {{
             compare(root.activatedKeys, ["k2"])
             compare(root.islandItem, null)
             compare(root.islandStack.length, 0)
+            compare(root.islandInbox.length, 0)
             verify(!root.islandExpanded)
+        }}
+
+        function test_parked_inbox_seen_vs_done_and_panel_toggle() {{
+            notificationServiceItem.serverActive = true
+            root.islandInbox = []
+            root.islandSeenKeys = ({{}})
+            root.closeIsland()
+            var now = Date.now() / 1000
+
+            // First notification arrives, then its toast times out (parked, NOT deleted).
+            root.onLocalNotificationArrived(row("p1", now - 2, "First"))
+            compare(root.islandInbox.length, 1)
+            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 1)
+            root.closeIsland()
+            // Inbox still retains p1 after transient toast closes.
+            compare(root.islandInbox.length, 1)
+
+            // Second notification arrives later -> popup immediately shows total > 1!
+            root.onLocalNotificationArrived(row("p2", now, "Second"))
+            compare(root.islandInbox.length, 2)
+            compare(root.islandStack.length, 2)
+            compare(root.islandItem.key, "p2")
+            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 2)
+
+            // Silent DND arrival increments inbox unseen without opening a toast.
+            root.closeIsland()
+            root.onLocalNotificationSilentArrived(row("p3", now, "Silenced"))
+            compare(root.islandInbox.length, 3)
+            compare(root.islandItem, null)
+            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 3)
+
+            // Opening waterfall panel marks items seen while keeping them in inbox.
+            root.toggleNotificationPanel("keyboard", null)
+            verify(root.islandPanelMode)
+            verify(root.islandExpanded)
+            compare(root.islandStack.length, 3)
+            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 0)
+
+            // Toggling again requests reversed waterfall close via islandCloseSerial.
+            var beforeClose = root.islandCloseSerial
+            root.toggleNotificationPanel("gesture", null)
+            compare(root.islandCloseSerial, beforeClose + 1)
+            root.finishClosePanel()
+            verify(!root.islandPanelMode)
+            compare(root.islandInbox.length, 3)
+
+            // Clear all empties inbox and notifies daemon.
+            root.openNotificationPanel("badge", null)
+            root.clearAllNotifications()
+            compare(root.islandInbox.length, 0)
+            compare(root.clearedCount, 1)
+            root.finishClosePanel()
+
+            // Summoning with 0 notifications enters empty panel mode.
+            root.toggleNotificationPanel("gesture", null)
+            verify(root.islandPanelMode)
+            verify(!root.islandExpanded)
+            compare(root.islandStack.length, 0)
+
+            // S1: arriving into an open empty panel immediately enables
+            // waterfall expansion and marks the visible arrival seen.
+            root.onLocalNotificationArrived(row("p4", now + 1, "Arrived while empty open"))
+            verify(root.islandPanelMode)
+            verify(root.islandExpanded)
+            compare(root.islandStack.length, 1)
+            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 0)
+            root.closeIsland()
         }}
 
         function test_snapshot_reconciliation_and_fallback_safeguard() {{
@@ -616,6 +755,7 @@ Item {{
 import QtQuick
 import QtTest
 import Quickshell.Wayland
+import qs.Commons
 
 Item {
     id: host
@@ -648,14 +788,19 @@ Item {
         property var islandItem: null
         property var islandStack: []
         property bool islandExpanded: false
+        property bool islandPanelMode: false
+        property int islandCloseSerial: 0
+        property bool islandDnd: false
         property string islandScreen: "DP-1"
         property int islandSerial: 0
         property var activated: []
         property var dismissed: []
         property var hoveredWindows: []
+        property int finishCloseCalls: 0
+        property int clearAllCalls: 0
 
         function setIslandExpanded(v) {
-            islandExpanded = !!v && islandItem !== null && islandStack.length > 1
+            islandExpanded = !!v && ((islandItem !== null && islandStack.length > 1) || (islandPanelMode && islandStack.length >= 1))
         }
         function setIslandHovered(win, h) {
             hoveredWindows = hoveredWindows.filter(function(w) { return w !== win })
@@ -663,6 +808,7 @@ Item {
         }
         function activateIsland(key) {
             activated.push(key)
+            islandPanelMode = false
             islandExpanded = false
             islandItem = null
             islandStack = []
@@ -670,17 +816,37 @@ Item {
         function dismissIsland(key, keepOpen) {
             dismissed.push({ key: key, keepOpen: !!keepOpen })
             if (!keepOpen) {
+                islandPanelMode = false
                 islandExpanded = false
                 islandItem = null
                 islandStack = []
                 return
             }
             islandStack = islandStack.filter(function(e) { return e.key !== key })
-            if (islandStack.length === 0) { islandItem = null; islandExpanded = false }
-            else {
+            if (islandStack.length === 0) {
+                islandItem = null
+                islandExpanded = false
+            } else {
                 islandItem = islandStack[0]
-                if (islandStack.length <= 1) islandExpanded = false
+                if (islandStack.length <= 1 && !islandPanelMode) islandExpanded = false
             }
+        }
+        function dismissGroup(keys) {
+            for (var i = 0; i < keys.length; i++) dismissIsland(keys[i], true)
+        }
+        function clearAllNotifications() {
+            clearAllCalls++
+            islandStack = []
+            islandItem = null
+            islandCloseSerial++
+        }
+        function toggleDnd() { islandDnd = !islandDnd }
+        function finishClosePanel() {
+            finishCloseCalls++
+            islandPanelMode = false
+            islandExpanded = false
+            islandItem = null
+            islandStack = []
         }
     }
 
@@ -827,6 +993,143 @@ Item {
             verify(!mockBar.islandExpanded)
             compare(mockBar.hoveredWindows.length, 0)
             compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+
+            // Reset for panel mode: grouping, equi-width, unpinned scroll,
+            // empty state, and reversed waterfall closing.
+            mockBar.barHidden = false
+            mockBar.position = "top"
+            island.screenHeight = 900
+            var grouped = [
+                item("g0", "Signal", "Maya", "Top card", 1),
+                item("g1", "Slack", "#design", "First Slack", 1),
+                item("g2", "Slack", "#design", "Second Slack", 1),
+                item("g3", "Slack", "#eng", "Third Slack", 1),
+                item("g4", "Calendar", "Sync", "Meeting soon", 1)
+            ]
+            mockBar.islandStack = grouped
+            mockBar.islandItem = grouped[0]
+            mockBar.islandPanelMode = true
+            mockBar.islandExpanded = true
+            mockBar.islandSerial++
+            wait(40)
+            verify(island.open)
+            verify(island.expanded)
+            verify(island.useUnifiedScroll)
+            // Collapsed Slack group -> 3 display entries (Signal, Slack stack, Calendar).
+            compare(island.entryCount, 3)
+            compare(island.displayEntries[1].kind, "group")
+            compare(island.displayEntries[1].groupCount, 3)
+
+            // Verify every waterfall card (including collapsed group) is equi-width.
+            function findChildByProp(node, prop, val) {
+                if (!node) return null
+                if (node[prop] === val) return node
+                var kids = node.children || []
+                for (var i = 0; i < kids.length; i++) {
+                    var found = findChildByProp(kids[i], prop, val)
+                    if (found) return found
+                }
+                return null
+            }
+            var wfColumn = findChildByProp(island, "objectName", "waterfallColumn")
+            var wfFlick = findChildByProp(island, "objectName", "waterfallFlick")
+            verify(wfColumn !== null)
+            verify(wfFlick !== null)
+            var checked = 0
+            for (var c = 0; c < wfColumn.children.length; c++) {
+                if (wfColumn.children[c].width > 0) {
+                    compare(Math.round(wfColumn.children[c].width), Math.round(island.expandedWidth))
+                    checked++
+                }
+            }
+            compare(checked, 3)
+
+            // Expand Slack group -> 5 individual equi-width cards.
+            island.toggleGroup(island.displayEntries[1].groupId)
+            wait(20)
+            compare(island.entryCount, 5)
+            compare(island.displayEntries[1].kind, "card")
+            compare(island.displayEntries[2].kind, "card")
+            compare(island.displayEntries[3].kind, "card")
+            verify(island.displayEntries[1].isGroupLead)
+            verify(!island.displayEntries[2].isGroupLead)
+            var expandedChecked = 0
+            for (var e = 0; e < wfColumn.children.length; e++) {
+                if (wfColumn.children[e].width > 0) {
+                    compare(Math.round(wfColumn.children[e].width), Math.round(island.expandedWidth))
+                    expandedChecked++
+                }
+            }
+            compare(expandedChecked, 5)
+
+            // Verify unpinned scroll: card #0 lives inside waterfallFlick and
+            // scrolls up cleanly when contentY advances on a bounded screen.
+            island.screenHeight = 320
+            wait(20)
+            verify(island.waterfallScrollable)
+            wfFlick.contentY = 80
+            compare(wfFlick.contentY, 80)
+
+            // S2: keyboard j/k navigation scrolls the focused card into view.
+            wfFlick.contentY = 0
+            for (var step = 0; step < 5; step++) keyClick(Qt.Key_J)
+            wait(20)
+            compare(island.focusedIndex, 4)
+            verify(wfFlick.contentY > 0)
+            for (var back = 0; back < 4; back++) keyClick(Qt.Key_K)
+            wait(20)
+            compare(island.focusedIndex, 0)
+            compare(wfFlick.contentY, 0)
+
+            island.screenHeight = 900
+            wait(20)
+
+            // First Esc folds the expanded group before closing the panel.
+            keyClick(Qt.Key_Escape)
+            wait(20)
+            compare(island.entryCount, 3)
+            verify(island.open)
+
+            // Second Esc runs reversed waterfall close and calls finishClosePanel().
+            keyClick(Qt.Key_Escape)
+            wait(80)
+            verify(!island.open)
+            verify(mockBar.finishCloseCalls >= 1)
+
+            // With animations enabled, reversed waterfall keeps open=true during
+            // reverse cascade before morphing back into the clock island.
+            Style.reduceMotion = false
+            mockBar.islandStack = grouped
+            mockBar.islandItem = grouped[0]
+            mockBar.islandPanelMode = true
+            mockBar.islandExpanded = true
+            mockBar.islandSerial++
+            wait(480)
+            verify(island.open)
+            verify(island.useUnifiedScroll)
+            island.beginReverseWaterfallClose()
+            verify(island.closingWaterfall)
+            verify(island.open)
+            verify(island.waterfallVisible)
+            wait(520)
+            verify(!island.open)
+            verify(!island.closingWaterfall)
+            verify(!island.mapped)
+            Style.reduceMotion = true
+
+            // Empty panel summon opens compact 380px pill.
+            mockBar.islandStack = []
+            mockBar.islandItem = null
+            mockBar.islandPanelMode = true
+            mockBar.islandExpanded = false
+            mockBar.islandSerial++
+            wait(40)
+            verify(island.open)
+            compare(island.mode, "empty")
+            compare(island.layoutWidth, 380)
+            keyClick(Qt.Key_Escape)
+            wait(80)
+            verify(!island.open)
         }
     }
 }
@@ -850,8 +1153,12 @@ Item {
     def test_headless_daemon_has_no_toast_window_and_is_gated_on_disabled_host(self):
         daemon = DAEMON.read_text()
         service = SERVICE.read_text()
+        backdrop = BACKDROP.read_text()
         self.assertNotIn("PanelWindow", daemon)
         self.assertIn("NotificationServer", daemon)
+        self.assertIn("function keyboard(): string", daemon)
+        self.assertIn("function toggle(): string", daemon)
+        self.assertIn("dicey-bar-notification-backdrop", backdrop)
         self.assertIn("hostNotificationsDisabled", service)
         self.assertIn("applyingShellConfig", service)
         self.assertIn("bar.notificationService", DND.read_text())

@@ -80,15 +80,17 @@ widget plugins rather than from Dicey Bar itself.
   separate resolution and refresh rate dropdowns, scale, adaptive sync, HDR,
   brightness, night light, text size, and per-monitor automatic restore. See
   [Displays panel](#displays-panel).
-- **Notification island.** Expands the center (clock) pill Apple Dynamic
-  Island-style when a notification arrives. Click a stack to unfold the
-  notifications into separate cards, then click the one you want. Hovering
-  keeps the island open. Automatically disables Omarchy's default
-  toast plugin while active to hand off to Dicey Bar's temporary built-in
-  headless notification server (keeping DND, hotkeys, and notification history
-  working) and re-enables it when switched off or removed. Set
-  `"notificationIsland": false` in `shell.json`'s `bar` section to turn the
-  island off.
+- **Notification island & waterfall center.** Expands the center (clock) pill
+  when a notification arrives, indicating total waiting notifications whenever
+  more than one sits in your inbox. At rest, a luminous Meniscus edge highlight
+  and inline count chip show unseen vs. seen volume inside the bar height. Open
+  the equi-width, unpinned scrollable waterfall anytime via `SUPER+CTRL+,`,
+  optional `SUPER+N`, `4-finger swipe up`, two-finger scroll down on the clock,
+  or clicking the count chip; repeated messages from one app group into stacks
+  that unfold into individual cards, and closing runs a reversed waterfall back
+  into the clock. Set `"notificationBackdropBlur": true` in `shell.json`'s `bar`
+  section to blur the desktop while the waterfall is open, or
+  `"notificationIsland": false` to disable the island.
 - **Plain-text rendering.** Window titles, tray tooltips and command output are
   always drawn as plain text, never as rich text or markup.
 

@@ -1130,7 +1130,10 @@ Item {
     return source ? Util.fileUrl(source) : ""
   }
 
-  Component.onCompleted: applyBarConfig()
+  Component.onCompleted: {
+    applyBarConfig()
+    syncBackdropBlurRule()
+  }
 
   function adjustCenterRevealHeld(delta) {
     centerRevealHeldCount = Math.max(0, centerRevealHeldCount + delta)
@@ -1667,6 +1670,7 @@ Item {
     }
 
     function expandCenter() {
+      if (root.islandPanelMode && barWindow.screen && root.islandScreen === String(barWindow.screen.name || "")) return
       panelCenterRevealTimer.stop()
       panelCenterCollapseTimer.stop()
       panelCenterRevealHeld = true
@@ -2000,7 +2004,105 @@ Item {
             }
           }
 
+          // Meniscus ambient edge highlight for parked/unseen notifications.
+          readonly property bool showMeniscus: root.islandEnabled
+            && centerModules.width > 0
+            && !notificationIsland.open
+            && (root.islandInboxCount > 0 || root.islandDnd)
+          readonly property color meniscusTone: root.islandHasCriticalUnseen && !root.islandDnd
+            ? Commons.Color.urgent
+            : Commons.Color.accent
+          readonly property real meniscusAlpha: root.islandDnd
+            ? 0.42
+            : (root.islandUnseenCount > 0 ? 1.0 : 0.36)
+
+          Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: root.position === "bottom" ? undefined : parent.bottom
+            anchors.top: root.position === "bottom" ? parent.top : undefined
+            height: Math.round(parent.height * 0.45)
+            radius: Math.max(0, parent.radius - 1)
+            visible: centerIsland.showMeniscus
+            opacity: centerIsland.showMeniscus ? (root.islandUnseenCount > 0 && !root.islandDnd ? 0.18 : 0.06) : 0
+            gradient: Gradient {
+              GradientStop {
+                position: 0.0
+                color: root.position === "bottom"
+                  ? Qt.rgba(centerIsland.meniscusTone.r, centerIsland.meniscusTone.g, centerIsland.meniscusTone.b, 1.0)
+                  : "transparent"
+              }
+              GradientStop {
+                position: 1.0
+                color: root.position === "bottom"
+                  ? "transparent"
+                  : Qt.rgba(centerIsland.meniscusTone.r, centerIsland.meniscusTone.g, centerIsland.meniscusTone.b, 1.0)
+              }
+            }
+            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+          }
+
+          Rectangle {
+            id: meniscusLine
+            readonly property real targetFraction: root.islandInboxCount > 0
+              ? IslandModel.meniscusFraction(root.islandInboxCount)
+              : 0.35
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: root.position === "bottom" ? undefined : parent.bottom
+            anchors.top: root.position === "bottom" ? parent.top : undefined
+            height: Math.max(2, Style.space(2))
+            width: centerIsland.showMeniscus
+              ? Math.max(Style.space(18), Math.round((parent.width - Style.space(12)) * targetFraction))
+              : 0
+            radius: height / 2
+            visible: width > 0
+            color: centerIsland.meniscusTone
+            opacity: centerIsland.showMeniscus ? centerIsland.meniscusAlpha : 0
+            Behavior on width {
+              NumberAnimation { duration: Style.duration(220); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
+            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+          }
+
           HoverHandler { id: centerPillHover }
+
+          // 2-finger touchpad scroll toward screen center over the clock island
+          // opens the notification waterfall (collision-free with Omarchy defaults).
+          WheelHandler {
+            id: centerPullWheel
+            enabled: root.islandEnabled && !notificationIsland.open && !root.barHidden
+            acceptedDevices: PointerDevice.TouchPad | PointerDevice.Mouse
+            property real pullAccum: 0
+            onWheel: function(event) {
+              var dy = event.pixelDelta && event.pixelDelta.y !== 0
+                ? event.pixelDelta.y
+                : (event.angleDelta ? event.angleDelta.y * 0.45 : 0)
+              if (dy === 0) return
+              // Downward pull on top bar (negative pixelDelta.y with natural scroll
+              // or positive angleDelta/pixelDelta depending on config) — accept
+              // inward vertical pull cleanly.
+              var pull = root.position === "bottom" ? dy : -dy
+              if (pull <= 0) {
+                pullAccum = 0
+                return
+              }
+              pullAccum += pull
+              centerPullReset.restart()
+              if (pullAccum >= 48) {
+                pullAccum = 0
+                centerPullReset.stop()
+                barWindow.collapseCenter()
+                root.openNotificationPanel("pull", barWindow.screen)
+                event.accepted = true
+              }
+            }
+          }
+
+          Timer {
+            id: centerPullReset
+            interval: 280
+            onTriggered: centerPullWheel.pullAccum = 0
+          }
 
           CenterGestureArea {
             anchors.fill: parent
@@ -2017,6 +2119,15 @@ Item {
           Behavior on opacity {
             NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
           }
+        }
+
+        NotificationBackdrop {
+          id: notificationBackdrop
+          bar: root
+          screen: barWindow.screen
+          screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
+          active: notificationIsland.open && notificationIsland.panelMode && !notificationIsland.closingWaterfall
+          onDismissed: notificationIsland.beginReverseWaterfallClose()
         }
 
         NotificationIsland {
@@ -2187,52 +2298,113 @@ Item {
   // live.json snapshot read-only without starting a second server.
   // `bar.notificationIsland: false` in shell.json turns the island off.
   readonly property bool islandEnabled: !(Util.isPlainObject(barConfig) && barConfig.notificationIsland === false)
+  readonly property bool notificationBackdropBlur: !!(Util.isPlainObject(barConfig) && barConfig.notificationBackdropBlur === true)
   readonly property var notificationService: notificationServiceItem.serverActive
     ? notificationServiceItem
     : (root.shell ? root.shell.firstPartyServiceFor("omarchy.notifications") : null)
+  readonly property bool islandDnd: !!(notificationService && notificationService.doNotDisturb)
+  property var islandInbox: []
+  property var islandSeenKeys: ({})
+  readonly property int islandInboxCount: IslandModel.activeCount(islandInbox)
+  readonly property int islandUnseenCount: IslandModel.unseenCount(islandInbox, islandSeenKeys)
+  readonly property bool islandHasCriticalUnseen: IslandModel.hasCriticalUnseen(islandInbox, islandSeenKeys)
   property var islandItem: null
   // Newest first; islandItem is its head. Length is the exact count of unique
   // active notifications in the open island (no lossy cap at 3).
   property var islandStack: []
   property bool islandExpanded: false
+  property bool islandPanelMode: false
+  property int islandCloseSerial: 0
   property string islandScreen: ""
   property int islandSerial: 0
   property var islandSeen: null
   property string islandActivateKey: ""
   property int islandHostCount: -1
   property var islandHovered: []
+  property bool _backdropBlurRuleApplied: false
+
+  onNotificationBackdropBlurChanged: syncBackdropBlurRule()
+
+  function syncBackdropBlurRule() {
+    if (!notificationBackdropBlur || _backdropBlurRuleApplied) return
+    _backdropBlurRuleApplied = true
+    Util.execArgv(["hyprctl", "eval",
+      'hl.layer_rule({ match = { namespace = "^dicey-bar-notification-backdrop$" }, blur = true, ignore_alpha = 0.05 })'])
+  }
+
+  // Collision-free Hyprland GlobalShortcut for 4-finger swipe UP or SUPER+N.
+  // qmllint disable unresolved-type required
+  GlobalShortcut {
+    appid: "dicey"
+    name: "notifications.toggle"
+    description: "Toggle Dicey Bar notification waterfall"
+    onPressed: root.toggleNotificationPanel("gesture", null)
+  }
+  // qmllint enable unresolved-type required
 
   Notifications.NotificationService {
     id: notificationServiceItem
     bar: root
     onArrived: function(entry) { root.onLocalNotificationArrived(entry) }
+    onSilentArrived: function(entry) { root.onLocalNotificationSilentArrived(entry) }
+    onParked: function(key) { root.onLocalNotificationParked(key) }
     onClosed: function(key) { root.onLocalNotificationClosed(key) }
+    onToggleWaterfallRequested: function(source) { root.toggleNotificationPanel(source, null) }
     onServerActiveChanged: {
       // Switching feed source resets snapshot tracking and drops stale keys.
       root.islandSeen = null
       root.islandActivateKey = ""
-      if (root.islandItem) root.closeIsland()
+      root.islandInbox = []
+      root.islandSeenKeys = ({})
+      if (root.islandItem || root.islandPanelMode) root.closeIsland()
     }
   }
 
   onIslandEnabledChanged: {
     islandSeen = null
     islandActivateKey = ""
-    if (!islandEnabled) closeIsland()
+    if (!islandEnabled) {
+      islandInbox = []
+      islandSeenKeys = ({})
+      closeIsland()
+    }
+  }
+
+  function markInboxSeen(rows) {
+    var next = {}
+    for (var k in islandSeenKeys) next[k] = islandSeenKeys[k]
+    var list = rows || islandInbox || []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].key) next[list[i].key] = true
+    }
+    islandSeenKeys = next
+  }
+
+  function markKeyUnseen(key) {
+    if (!key || !islandSeenKeys[key]) return
+    var next = {}
+    for (var k in islandSeenKeys) {
+      if (k !== key) next[k] = islandSeenKeys[k]
+    }
+    islandSeenKeys = next
   }
 
   function syncIslandPause() {
-    notificationServiceItem.setPaused(islandHovered.length > 0 || islandExpanded)
+    notificationServiceItem.setPaused(islandHovered.length > 0 || islandExpanded || islandPanelMode)
   }
 
   function setIslandExpanded(expanded) {
-    var next = !!expanded && islandItem !== null && (islandStack || []).length > 1
+    var next = !!expanded && (
+      (islandItem !== null && (islandStack || []).length > 1)
+      || (islandPanelMode && (islandStack || []).length >= 1)
+    )
     if (next === islandExpanded) return
     islandExpanded = next
+    if (next) markInboxSeen(islandStack)
     syncIslandPause()
     if (next) {
       islandHold.stop()
-    } else if (islandHovered.length === 0 && islandItem) {
+    } else if (islandHovered.length === 0 && islandItem && !islandPanelMode) {
       islandHold.interval = 1500
       islandHold.restart()
     }
@@ -2242,11 +2414,45 @@ Item {
     if (!islandEnabled) return
     var parsed = IslandModel.row(entry)
     if (!parsed) return
-    openIsland([parsed])
+    markKeyUnseen(parsed.key)
+    if (!IslandModel.isEphemeral(parsed)) {
+      islandInbox = IslandModel.stacked(islandInbox, [parsed])
+    }
+    var base = islandInbox.length > 0 ? islandInbox : islandStack
+    openIsland([parsed], base)
+  }
+
+  function onLocalNotificationSilentArrived(entry) {
+    if (!islandEnabled) return
+    var parsed = IslandModel.row(entry)
+    if (!parsed || IslandModel.isEphemeral(parsed)) return
+    islandInbox = IslandModel.stacked(islandInbox, [parsed])
+    // Restored rows older than MAX_AGE_SECONDS start seen (quiet meniscus);
+    // fresh DND/silenced arrivals start unseen (vivid meniscus).
+    var now = Date.now() / 1000
+    if (parsed.ts > 0 && now - parsed.ts > IslandModel.MAX_AGE_SECONDS) {
+      markInboxSeen([parsed])
+    } else {
+      markKeyUnseen(parsed.key)
+    }
+    if (islandExpanded || islandPanelMode) {
+      updateIslandStack(islandInbox.slice())
+    }
+  }
+
+  function onLocalNotificationParked(key) {
+    if (!key) return
+    if (islandExpanded || islandPanelMode || islandHovered.length > 0) return
+    if (islandItem && islandItem.key === key && !islandHold.running) {
+      closeIsland()
+    }
   }
 
   function onLocalNotificationClosed(key) {
-    if (!islandItem || !key) return
+    if (!key) return
+    var nextInbox = IslandModel.removeKey(islandInbox, key)
+    if (nextInbox.length !== islandInbox.length) islandInbox = nextInbox
+    if (!islandItem && !islandPanelMode) return
     var kept = IslandModel.removeKey(islandStack, key)
     if (kept.length !== islandStack.length) updateIslandStack(kept)
   }
@@ -2254,6 +2460,13 @@ Item {
   // Both feeds can remove the lead card or reduce an expanded stack to one.
   function updateIslandStack(rows) {
     if (!rows.length) {
+      if (islandPanelMode) {
+        islandStack = []
+        islandItem = null
+        islandExpanded = false
+        syncIslandPause()
+        return
+      }
       closeIsland()
       return
     }
@@ -2261,7 +2474,12 @@ Item {
       || IslandModel.revisionOf(rows[0]) !== IslandModel.revisionOf(islandItem)
     islandStack = rows
     islandItem = rows[0]
-    if (rows.length === 1) setIslandExpanded(false)
+    if (islandPanelMode) {
+      if (!islandExpanded) setIslandExpanded(true)
+      else markInboxSeen(rows)
+    } else if (rows.length === 1) {
+      setIslandExpanded(false)
+    }
     if (headChanged) islandSerial++
   }
 
@@ -2282,27 +2500,61 @@ Item {
       Util.execArgv(["omarchy-shell", "notifications", "invokeLast"])
     var result = IslandModel.arrivals(islandSeen, rows, Date.now() / 1000)
     islandSeen = result.seen
+    islandInbox = rows.slice().reverse()
     var kept = IslandModel.reconcileStack(islandStack, rows)
     if (result.show) openIsland(result.fresh, kept)
-    else if (islandItem) updateIslandStack(kept)
+    else if (islandItem || islandPanelMode) updateIslandStack(kept)
   }
 
   // The newest fresh row leads, even when an existing key is replaced.
   function openIsland(fresh, kept) {
-    if (!islandItem) {
+    if (!islandItem && !islandPanelMode) {
       var screenName = focusedScreenName()
       if (!screenName && Quickshell.screens.length) screenName = String(Quickshell.screens[0].name || "")
       islandScreen = screenName
     }
     updateIslandStack(IslandModel.stacked(kept || islandStack, fresh))
-    if (!islandExpanded) {
+    if (!islandExpanded && !islandPanelMode) {
       islandHold.interval = IslandModel.holdMs(islandItem.urgency)
       islandHold.restart()
     }
   }
 
+  function openNotificationPanel(source, targetScreen) {
+    if (!islandEnabled || barHidden || vertical) return
+    var screenName = targetScreen && targetScreen.name
+      ? String(targetScreen.name)
+      : focusedScreenName()
+    if (!screenName && Quickshell.screens.length) screenName = String(Quickshell.screens[0].name || "")
+    if (!screenName) return
+    islandHold.stop()
+    islandScreen = screenName
+    var rows = islandInbox.slice()
+    islandStack = rows
+    islandItem = rows.length ? rows[0] : null
+    islandExpanded = rows.length > 0
+    islandPanelMode = true
+    markInboxSeen(rows)
+    syncIslandPause()
+    islandSerial++
+  }
+
+  function toggleNotificationPanel(source, targetScreen) {
+    if (!islandEnabled || barHidden || vertical) return
+    if (islandPanelMode || islandExpanded) {
+      islandCloseSerial++
+      return
+    }
+    openNotificationPanel(source, targetScreen)
+  }
+
+  function finishClosePanel() {
+    closeIsland()
+  }
+
   function closeIsland() {
     islandHold.stop()
+    islandPanelMode = false
     islandExpanded = false
     islandItem = null
     islandStack = []
@@ -2311,14 +2563,47 @@ Item {
 
   function dismissIsland(key, keepOpen) {
     if (!key || !IslandModel.hasKey(islandStack, key)) return
-    if (!keepOpen) closeIsland()
+    if (!keepOpen) {
+      islandInbox = IslandModel.removeKey(islandInbox, key)
+      closeIsland()
+    }
     // The local daemon emits closed(key). In snapshot mode hide only our card.
     if (notificationServiceItem.serverActive) notificationServiceItem.dismiss(key)
     else if (keepOpen) onLocalNotificationClosed(key)
   }
 
+  function dismissGroup(keys) {
+    if (!Array.isArray(keys) || keys.length === 0) return
+    if (notificationServiceItem.serverActive) {
+      notificationServiceItem.dismissKeys(keys)
+    } else {
+      islandInbox = IslandModel.removeKeys(islandInbox, keys)
+      updateIslandStack(IslandModel.removeKeys(islandStack, keys))
+    }
+  }
+
+  function clearAllNotifications() {
+    islandInbox = []
+    islandSeenKeys = ({})
+    if (notificationServiceItem.serverActive) {
+      notificationServiceItem.clearAll()
+    }
+    if (islandPanelMode || islandExpanded) {
+      islandCloseSerial++
+    } else {
+      closeIsland()
+    }
+  }
+
+  function toggleDnd() {
+    if (notificationService) {
+      notificationService.setDoNotDisturb(!notificationService.doNotDisturb)
+    }
+  }
+
   function activateIsland(key) {
     if (!key || !IslandModel.hasKey(islandStack, key)) return
+    islandInbox = IslandModel.removeKey(islandInbox, key)
     closeIsland()
     if (notificationServiceItem.serverActive) {
       notificationServiceItem.activate(key)
@@ -2672,7 +2957,10 @@ Item {
     readonly property bool dragTrayActive: barWindowRef ? barWindowRef.widgetDragActive : false
     readonly property real dragPocketWidth: Math.max(Style.bar.iconSlot, Style.space(24))
     readonly property real dragPocketGap: dragTrayActive ? Style.space(4) : 0
-    readonly property real restingWidth: centerBeforeModules.width + centerAnchorModules.width + centerAfterModules.width
+    readonly property bool showNotifBadge: root.islandEnabled
+      && (root.islandInboxCount > 0 || root.islandDnd)
+    readonly property real notifBadgeReserve: showNotifBadge ? (centerNotifBadge.width + Style.space(6)) : 0
+    readonly property real restingWidth: centerBeforeModules.width + centerAnchorModules.width + centerAfterModules.width + notifBadgeReserve
     // At rest the island hugs `center`. Once hovered or during a widget drag on
     // THIS monitor, reveal `centerBegin` and `centerEnd` on their own sides
     // without moving `centerAnchor` off the physical display center.
@@ -2689,10 +2977,10 @@ Item {
     readonly property real afterGapWidth: afterFlankWidth > 0 ? dragPocketGap * flankProgress : 0
     property real animatedAnchorWidth: centerAnchorModules.width
     readonly property real visualLeftExtent: animatedAnchorWidth / 2 + centerBeforeModules.width + emptyCenterHalf + beforeFlankWidth + beforeGapWidth
-    readonly property real visualRightExtent: animatedAnchorWidth / 2 + centerAfterModules.width + emptyCenterHalf + afterFlankWidth + afterGapWidth
+    readonly property real visualRightExtent: animatedAnchorWidth / 2 + centerAfterModules.width + notifBadgeReserve + emptyCenterHalf + afterFlankWidth + afterGapWidth
     readonly property real visualWidth: visualLeftExtent + visualRightExtent
     readonly property real visualCenterOffset: (visualRightExtent - visualLeftExtent) / 2
-    readonly property bool hovered: beforeFlankHover.hovered || centerBeforeHover.hovered || centerAnchorHover.hovered || centerAfterHover.hovered || afterFlankHover.hovered
+    readonly property bool hovered: beforeFlankHover.hovered || centerBeforeHover.hovered || centerAnchorHover.hovered || centerAfterHover.hovered || notifBadgeHover.containsMouse || afterFlankHover.hovered
 
     Behavior on flankProgress {
       enabled: islandCenterRoot.ready
@@ -2840,6 +3128,85 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
 
       HoverHandler { id: centerAfterHover }
+    }
+
+    // Inline notification count chip paired with the Meniscus highlight bar.
+    // Stays strictly inside the bar's height so it never overlaps window tabs.
+    Rectangle {
+      id: centerNotifBadge
+      visible: islandCenterRoot.showNotifBadge
+      anchors.left: centerAfterModules.right
+      anchors.leftMargin: Style.space(6)
+      anchors.verticalCenter: parent.verticalCenter
+      height: Math.max(Style.space(18), centerNotifBadgeRow.implicitHeight + Style.space(4))
+      width: visible ? Math.max(height, centerNotifBadgeRow.implicitWidth + Style.space(10)) : 0
+      radius: Style.space(5)
+      readonly property bool urgent: root.islandHasCriticalUnseen && !root.islandDnd
+      readonly property bool unseen: root.islandUnseenCount > 0 && !root.islandDnd
+      readonly property color tone: urgent ? Commons.Color.urgent : Commons.Color.accent
+      color: urgent
+        ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
+        : (unseen
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+            : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.08))
+      border.width: 1
+      border.color: urgent
+        ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.48)
+        : (unseen
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.36)
+            : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.16))
+
+      Row {
+        id: centerNotifBadgeRow
+        anchors.centerIn: parent
+        spacing: Style.space(4)
+
+        Rectangle {
+          visible: centerNotifBadge.unseen || centerNotifBadge.urgent
+          anchors.verticalCenter: parent.verticalCenter
+          width: Style.space(5)
+          height: width
+          radius: width / 2
+          color: centerNotifBadge.tone
+        }
+
+        Text {
+          visible: root.islandDnd
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "\u{f009b}"
+          color: Commons.Color.accent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        Text {
+          visible: root.islandInboxCount > 0
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: String(root.islandInboxCount)
+          color: centerNotifBadge.urgent
+            ? Commons.Color.urgent
+            : (centerNotifBadge.unseen
+                ? Commons.Color.accent
+                : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.72))
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: centerNotifBadge.unseen || centerNotifBadge.urgent
+        }
+      }
+
+      MouseArea {
+        id: notifBadgeHover
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: function(mouse) {
+          mouse.accepted = true
+          if (islandCenterRoot.barWindowRef) islandCenterRoot.barWindowRef.collapseCenter()
+          root.toggleNotificationPanel("badge", islandCenterRoot.barWindowRef ? islandCenterRoot.barWindowRef.screen : null)
+        }
+      }
     }
 
     Item {

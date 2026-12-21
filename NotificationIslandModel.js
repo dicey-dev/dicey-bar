@@ -24,10 +24,15 @@ var MAX_PEEK = 2
 var SINGLE_WIDTH = 620
 var STACK_WIDTH = 640
 var EXPANDED_WIDTH = 680
+var EMPTY_WIDTH = 380
 var SCREEN_MARGIN = 40
 var MAX_STAGGER_CARDS = 6
 var STAGGER_IN_MS = 45
 var STAGGER_OUT_MS = 30
+var GROUP_STAGGER_IN_MS = 35
+var GROUP_THRESHOLD = 2
+var MAX_GROUP_KEY = 128
+var MAX_CODE = 64
 
 // Plain, single-line text: control and bidi-override characters go, runs of
 // whitespace collapse, and the result is bounded. Markup stays literal because
@@ -64,9 +69,13 @@ function row(entry) {
     key: key,
     app: clean(entry.app, MAX_APP),
     source: clean(entry.source, MAX_SOURCE),
+    groupKey: clean(entry.groupKey, MAX_GROUP_KEY),
     appIcon: typeof entry.appIcon === "string" && ICON_NAME.test(entry.appIcon) ? entry.appIcon : "",
     summary: clean(entry.summary, MAX_SUMMARY),
     body: clean(plainBody(entry.body), MAX_BODY),
+    code: clean(entry.code, MAX_CODE),
+    sticky: entry.sticky === true,
+    transient: entry.transient === true,
     urgency: Math.max(0, Math.min(CRITICAL, Math.round(number(entry.urgency, 1)))),
     ts: Math.max(0, number(entry.ts, 0))
   }
@@ -194,10 +203,128 @@ function hasKey(stack, key) {
 }
 
 // Logical display mode for the island.
-function modeFor(open, count, expanded) {
-  if (!open || count <= 0) return "closed"
+function modeFor(open, count, expanded, panelMode) {
+  if (!open) return "closed"
+  if (panelMode) return count <= 0 ? "empty" : "open"
+  if (count <= 0) return "closed"
   if (count === 1) return "single"
   return expanded ? "open" : "stack"
+}
+
+// Stable grouping key for collapsing repeated messages from the same sender.
+function groupIdFor(item) {
+  if (!item) return ""
+  var explicit = clean(item.groupKey, MAX_GROUP_KEY).toLowerCase()
+  if (explicit) return explicit
+  return senderLabel(item).toLowerCase()
+}
+
+// Build flat, equi-width waterfall entries. Groups with >= GROUP_THRESHOLD
+// items render as a single stacked card when collapsed and unfold into
+// individual full-width cards when expanded (with only the lead card carrying
+// a subtle inline fold control).
+function displayEntries(stack, expandedGroups, bottom) {
+  if (!Array.isArray(stack) || stack.length === 0) return []
+  var expanded = expandedGroups && typeof expandedGroups === "object" ? expandedGroups : {}
+  var buckets = Object.create(null)
+  var order = []
+  for (var i = 0; i < stack.length; i++) {
+    var item = stack[i]
+    if (!item || !item.key) continue
+    var gid = groupIdFor(item) || item.key
+    if (!buckets[gid]) {
+      buckets[gid] = []
+      order.push(gid)
+    }
+    buckets[gid].push(item)
+  }
+
+  var out = []
+  for (var o = 0; o < order.length; o++) {
+    var id = order[o]
+    var members = buckets[id]
+    if (members.length >= GROUP_THRESHOLD && !expanded[id]) {
+      out.push({
+        kind: "group",
+        id: "group:" + id,
+        groupId: id,
+        item: members[0],
+        items: members,
+        groupCount: members.length,
+        groupExpanded: false,
+        isGroupLead: true
+      })
+    } else if (members.length >= GROUP_THRESHOLD) {
+      for (var m = 0; m < members.length; m++) {
+        out.push({
+          kind: "card",
+          id: members[m].key,
+          groupId: id,
+          item: members[m],
+          items: members,
+          groupCount: members.length,
+          groupExpanded: true,
+          isGroupLead: m === 0,
+          groupMemberIndex: m
+        })
+      }
+    } else {
+      out.push({
+        kind: "card",
+        id: members[0].key,
+        groupId: id,
+        item: members[0],
+        items: members,
+        groupCount: 1,
+        groupExpanded: false,
+        isGroupLead: false,
+        groupMemberIndex: 0
+      })
+    }
+  }
+  return bottom ? out.reverse() : out
+}
+
+function unseenCount(stack, seenKeys) {
+  if (!Array.isArray(stack) || stack.length === 0) return 0
+  var seen = seenKeys && typeof seenKeys === "object" ? seenKeys : {}
+  var count = 0
+  for (var i = 0; i < stack.length; i++) {
+    var item = stack[i]
+    if (item && item.key && !seen[item.key]) count++
+  }
+  return count
+}
+
+function hasCriticalUnseen(stack, seenKeys) {
+  if (!Array.isArray(stack) || stack.length === 0) return false
+  var seen = seenKeys && typeof seenKeys === "object" ? seenKeys : {}
+  for (var i = 0; i < stack.length; i++) {
+    var item = stack[i]
+    if (item && item.key && !seen[item.key] && item.urgency === CRITICAL) return true
+  }
+  return false
+}
+
+// Width fraction (0..1) for the center island's 2px meniscus highlight bar.
+function meniscusFraction(count) {
+  var n = Math.max(0, Math.round(number(count, 0)))
+  if (n <= 0) return 0
+  return Math.min(n, 6) / 6
+}
+
+function isEphemeral(entry) {
+  if (!entry) return false
+  if (entry.transient === true) return true
+  var app = String(entry.app || "")
+  return app === "notify-send" || app === "omarchy-action"
+}
+
+function removeKeys(stack, keys) {
+  if (!Array.isArray(stack) || !Array.isArray(keys) || keys.length === 0) return stack || []
+  var drop = Object.create(null)
+  for (var i = 0; i < keys.length; i++) drop[String(keys[i] || "")] = true
+  return stack.filter(function(item) { return item && !drop[item.key] })
 }
 
 // Responsive target width for single (620), compact stack (640), and expanded
@@ -210,6 +337,7 @@ function targetWidth(mode, collapsedWidth, availableWidth, scale) {
   var base = SINGLE_WIDTH
   if (mode === "open") base = EXPANDED_WIDTH
   else if (mode === "stack") base = STACK_WIDTH
+  else if (mode === "empty") base = EMPTY_WIDTH
   var desired = base * s
   var avail = number(availableWidth, desired + SCREEN_MARGIN * s)
   var maxW = Math.max(minW, avail - SCREEN_MARGIN * s)
