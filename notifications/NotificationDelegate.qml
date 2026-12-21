@@ -201,28 +201,78 @@ Item {
     }
   }
 
-  // Retargetable smooth vertical glide for variable-height ListView delegates.
-  // Unlike ListView.displaced (which freezes destination.y before newly inserted
-  // variable-height delegates resolve text layout), Behavior on y retargets cleanly
-  // to the exact post-layout position with zero overlap.
+  // FLIP vertical glide: QQuickListView owns `cardDelegate.y` directly (so
+  // layout, contentHeight, and variable-height seams stay 100% exact with zero
+  // overlap), while `visualContent.y` smoothly animates away any logical layout
+  // displacement (`y - listView.originY`) back to 0.
+  readonly property real _layoutY: y - (listView ? listView.originY : 0)
+  property real _prevLayoutY: 0
+  property real _glideOffsetY: 0
   property bool _layoutReady: false
-  Behavior on y {
-    enabled: cardDelegate._layoutReady
-      && !Style.reduceMotion
-      && !!(cardDelegate.controller && cardDelegate.controller.panelActive)
-    NumberAnimation {
-      duration: Style.duration(200)
-      easing.type: Easing.Bezier
-      easing.bezierCurve: Style.easeOut
+
+  on_LayoutYChanged: {
+    let cur = _layoutY
+    if (!_layoutReady) {
+      _prevLayoutY = cur
+      return
     }
+    let delta = _prevLayoutY - cur
+    _prevLayoutY = cur
+    let dur = Style.duration(220)
+    if (dur <= 0 || Style.reduceMotion || !(controller && controller.panelActive) || Math.abs(delta) < 0.5) {
+      glideAnim.stop()
+      _glideOffsetY = 0
+      return
+    }
+    glideAnim.stop()
+    let oldVisualY = cur + _glideOffsetY + delta
+    if (listView && listView.height > 0) {
+      let vTop = listView.contentY - listView.originY
+      let vBottom = vTop + listView.height
+      // Skip offscreen-to-offscreen shifts on the same side of the viewport.
+      if ((oldVisualY > vBottom && cur > vBottom)
+          || (oldVisualY + height < vTop && cur + height < vTop)) {
+        _glideOffsetY = 0
+        return
+      }
+      // When entering the viewport from far offscreen (e.g. collapsing a huge
+      // group), glide from just outside the viewport edge instead of streaking.
+      let margin = Style.space(60)
+      if (oldVisualY > vBottom + margin && cur <= vBottom) oldVisualY = vBottom + margin
+      else if (oldVisualY < vTop - height - margin && cur + height >= vTop) oldVisualY = vTop - height - margin
+    }
+    let nextOffset = oldVisualY - cur
+    if (Math.abs(nextOffset) < 0.5) {
+      _glideOffsetY = 0
+      return
+    }
+    _glideOffsetY = nextOffset
+    glideAnim.from = nextOffset
+    glideAnim.to = 0
+    glideAnim.duration = dur
+    glideAnim.start()
+  }
+
+  NumberAnimation {
+    id: glideAnim
+    target: cardDelegate
+    property: "_glideOffsetY"
+    easing.type: Easing.Bezier
+    easing.bezierCurve: Style.easeOut
   }
 
   Component.onCompleted: {
+    _prevLayoutY = _layoutY
     delegateCreated()
-    Qt.callLater(function() { if (cardDelegate) cardDelegate._layoutReady = true })
+    Qt.callLater(function() {
+      if (!cardDelegate) return
+      cardDelegate._prevLayoutY = cardDelegate._layoutY
+      cardDelegate._layoutReady = true
+    })
   }
   Component.onDestruction: {
     swipeReleaseAnim.stop()
+    glideAnim.stop()
     if (swipeDismissing && _pendingDismissKeys.length > 0) {
       let keys = _pendingDismissKeys
       _pendingDismissKeys = []
@@ -234,6 +284,15 @@ Item {
   z: -visibleRank
   width: listView ? listView.width : expandedWidth
   height: surfaceSlotHeight + gapAfter
+
+  // Visual wrapper carries the FLIP vertical glide offset so `cardDelegate.y`
+  // remains strictly authoritative for ListView's layout engine.
+  Item {
+    id: visualContent
+    objectName: "delegateVisualContent"
+    width: parent.width
+    height: parent.height
+    y: cardDelegate._glideOffsetY
 
   // Continuous vertical accent rail in the left gutter linking all cards of an
   // expanded group into one clear visual chapter, terminating cleanly before
@@ -527,5 +586,6 @@ Item {
         }
       }
     }
+  }
   }
 }
