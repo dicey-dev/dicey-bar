@@ -104,14 +104,15 @@ usable.
 - **Groupable cards with sticky headers.** Two or more notifications from the
   same sender collapse into a stacked card (`N messages ⌄`) whose visual stack
   reflects real depth (2 cards for 2 items, 3 cards for 3 items, and 3 cards
-  plus a centered three-dot overflow indicator for 4+), unfolding into
-  clean, full-width individual cards linked by a continuous left accent rail
-  with tight `4 px` intra-group spacing and generous `18 px` separation between
-  groups. Each expanded group renders a slim top header (app icon, name, count,
-  and single collapse icon) that sticks to the top edge of the viewport while
-  earlier cards of that group scroll past (and pushes away smoothly as the
-  group's final card leaves), while `Esc` always closes the entire notification
-  panel in one reverse cascade.
+  plus a centered three-dot overflow indicator for 4+), unfolding smoothly in
+  staggered waterfall order into clean, full-width individual cards linked by a
+  continuous left accent rail with airy `10 px` intra-group spacing and clear
+  `26 px` separation between groups. Each expanded group renders a clean,
+  borderless typographic header (app icon, name, muted count, and minimal
+  collapse chevron) that pins smoothly to the top edge with a flat frosted veil
+  while earlier cards scroll past (and pushes away as the group's final card
+  leaves), while `Esc` always closes the entire notification panel in one
+  reverse cascade.
 - **Native frosted-glass backdrop (Soft Vapor Blur):** opening the notification
   center always activates a native `BackgroundEffect.blurRegion` +
   `HyprlandWindow.opacity` bright, vibrant high-radius vapor blur (`size >= 14`,

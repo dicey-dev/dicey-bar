@@ -43,8 +43,8 @@ Item {
   property int stickyGroupCount: 0
   property real stickyOffsetY: 0
 
-  readonly property real headerBarHeight: Style.space(34)
-  readonly property real headerGap: Style.space(6)
+  readonly property real headerBarHeight: Style.space(30)
+  readonly property real headerGap: Style.space(8)
   readonly property real dockHeight: Style.space(40)
   readonly property real dockTopGap: Style.space(14)
   readonly property real dockBottomPad: Style.space(20)

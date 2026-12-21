@@ -30,6 +30,7 @@ Item {
   property var frozenEntries: null
   property var expandedGroups: ({})
   property string lastExpandedGroupId: ""
+  property double lastExpandedAt: 0
   property string focusedId: ""
   property bool keyboardActive: false
   property bool clearConfirm: false
@@ -172,6 +173,7 @@ Item {
     frozenEntries = null
     expandedGroups = ({})
     lastExpandedGroupId = ""
+    lastExpandedAt = 0
     focusedId = ""
     keyboardActive = false
     clearConfirm = false
@@ -367,6 +369,7 @@ Item {
     for (let k in expandedGroups) next[k] = expandedGroups[k]
     next[groupId] = true
     lastExpandedGroupId = groupId
+    lastExpandedAt = Date.now()
     expandedGroups = next
   }
 

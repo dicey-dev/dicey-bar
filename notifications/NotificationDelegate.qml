@@ -85,8 +85,8 @@ Item {
   readonly property bool isGroupTopVisual: groupExpanded && (bottomBar ? groupMemberIndex >= groupCount - 1 : groupMemberIndex === 0)
   readonly property bool isGroupBottomVisual: groupExpanded && (bottomBar ? groupMemberIndex === 0 : groupMemberIndex >= groupCount - 1)
   readonly property bool hasInlineGroupHeader: groupExpanded && isGroupTopVisual
-  readonly property real headerBarHeight: Style.space(34)
-  readonly property real headerGap: Style.space(6)
+  readonly property real headerBarHeight: Style.space(30)
+  readonly property real headerGap: Style.space(8)
   readonly property real inlineHeaderRoom: hasInlineGroupHeader ? (headerBarHeight + headerGap) : 0
   readonly property bool critical: !!(entry && entry.item && entry.item.urgency === IslandModel.CRITICAL)
   readonly property bool kbFocused: !!(controller && controller.keyboardActive && controller.focusedId === entryId)
@@ -118,26 +118,76 @@ Item {
     ? 0
     : Math.min(Style.space(96), visibleRank * Style.space(48))
 
-  // Two-finger horizontal swipe-to-dismiss state (direct 1:1 during drag;
-  // explicit NumberAnimation on release/commit capturing exact keys).
+  // Staggered waterfall unfold progress when a group expands (0 -> 1 on newly
+  // unfolded siblings; stays 1 for ordinary scroll-mounted delegates).
+  property real _unfoldP: 1.0
+  property real _headerRevealP: hasInlineGroupHeader ? 1.0 : 0.0
+
+  onHasInlineGroupHeaderChanged: {
+    headerRevealAnim.stop()
+    if (!hasInlineGroupHeader) {
+      _headerRevealP = 0.0
+      return
+    }
+    let dur = Style.duration(220)
+    if (dur <= 0 || Style.reduceMotion || !_layoutReady) {
+      _headerRevealP = 1.0
+      return
+    }
+    _headerRevealP = 0.0
+    headerRevealAnim.from = 0.0
+    headerRevealAnim.to = 1.0
+    headerRevealAnim.duration = dur
+    headerRevealAnim.start()
+  }
+
+  NumberAnimation {
+    id: headerRevealAnim
+    target: cardDelegate
+    property: "_headerRevealP"
+    easing.type: Easing.Bezier
+    easing.bezierCurve: Style.easeOut
+  }
+
+  SequentialAnimation {
+    id: unfoldAnim
+    PauseAnimation { id: unfoldDelay; duration: 0 }
+    NumberAnimation {
+      id: unfoldTrack
+      target: cardDelegate
+      property: "_unfoldP"
+      from: 0.0
+      to: 1.0
+      duration: Style.duration(260)
+      easing.type: Easing.Bezier
+      easing.bezierCurve: Style.easeOut
+    }
+  }
+
+  // Two-finger horizontal swipe-to-dismiss state with generous travel and
+  // progressive resistance so light touchpad wiggles never trigger accidental
+  // dismissal while deliberate swipes feel weighty and smooth.
   property real swipeX: 0
   property bool swipeDragging: false
   property bool swipeDismissing: false
   property int swipeDir: 0
   property var _pendingDismissKeys: []
-  readonly property real swipeThreshold: Math.min(Style.space(110), expandedWidth * 0.22)
+  readonly property real swipeThreshold: Math.min(Style.space(220), expandedWidth * 0.34)
   readonly property bool swipeArmed: Math.abs(swipeX) >= swipeThreshold
   readonly property real swipeFade: swipeDismissing
     ? Math.max(0, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth + Style.space(48)))
-    : Math.max(0.28, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth * 0.72))
+    : Math.max(0.35, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth * 0.92))
 
   function applySwipeDelta(dx) {
     if (swipeDismissing || !controller || !controller.panelActive) return false
     swipeReleaseAnim.stop()
     swipeDragging = true
     let maxSlide = expandedWidth + Style.space(64)
-    // Gentle resistance beyond 75% of threshold so the threshold snap feels tactile.
-    let effectiveDx = Math.abs(swipeX) > swipeThreshold * 0.75 ? dx * 0.8 : dx
+    // Progressive give: calm controllable follow up to 55% of threshold, then
+    // noticeable elastic resistance before commit so pulling back feels natural.
+    let progress = Math.abs(swipeX) / Math.max(1, swipeThreshold)
+    let damping = progress > 0.55 ? 0.55 : 0.78
+    let effectiveDx = dx * damping
     swipeX = Math.max(-maxSlide, Math.min(maxSlide, swipeX + effectiveDx))
     if (Math.abs(swipeX) >= swipeThreshold) {
       commitSwipeDismiss(swipeX >= 0 ? 1 : -1)
@@ -226,7 +276,7 @@ Item {
     }
     let delta = _prevLayoutY - cur
     _prevLayoutY = cur
-    let dur = Style.duration(220)
+    let dur = Style.duration(280)
     if (dur <= 0 || Style.reduceMotion || !(controller && controller.panelActive) || Math.abs(delta) < 0.5) {
       glideAnim.stop()
       _glideOffsetY = 0
@@ -271,6 +321,21 @@ Item {
 
   Component.onCompleted: {
     _prevLayoutY = _layoutY
+    // Trigger staggered waterfall unfold strictly for newly expanded group siblings
+    // (never for delegates mounted later while scrolling a long inbox).
+    let justExpanded = !Style.reduceMotion
+      && groupExpanded && !isGroupLead
+      && controller && controller.panelActive
+      && controller.lastExpandedGroupId === groupId
+      && (Date.now() - controller.lastExpandedAt) < 160
+      && Style.duration(260) > 0
+    if (justExpanded) {
+      _unfoldP = 0.0
+      let stepRank = Math.max(0, Math.min(5, groupMemberIndex - 1))
+      unfoldDelay.duration = Math.round(Style.duration(stepRank * 42))
+      unfoldTrack.duration = Style.duration(260)
+      unfoldAnim.start()
+    }
     delegateCreated()
     Qt.callLater(function() {
       if (!cardDelegate) return
@@ -281,6 +346,8 @@ Item {
   Component.onDestruction: {
     swipeReleaseAnim.stop()
     glideAnim.stop()
+    unfoldAnim.stop()
+    headerRevealAnim.stop()
     if (swipeDismissing && _pendingDismissKeys.length > 0) {
       let keys = _pendingDismissKeys
       _pendingDismissKeys = []
@@ -308,7 +375,7 @@ Item {
   NotificationGroupHeader {
     id: inlineGroupHeader
     visible: cardDelegate.hasInlineGroupHeader && cardDelegate.trackP > 0.15
-    opacity: (cardDelegate.stickyGroupId === cardDelegate.groupId ? 0 : cardDelegate.trackP)
+    opacity: (cardDelegate.stickyGroupId === cardDelegate.groupId ? 0 : (cardDelegate.trackP * cardDelegate._headerRevealP))
     bar: cardDelegate.bar
     item: cardDelegate.entry ? cardDelegate.entry.item : null
     groupId: cardDelegate.groupId
@@ -322,7 +389,7 @@ Item {
     width: cardDelegate.expandedWidth
     height: cardDelegate.headerBarHeight
     x: Math.round((parent.width - width) / 2)
-    y: 0
+    y: Math.round((1 - cardDelegate._headerRevealP) * Style.space(-6))
     onCollapseClicked: {
       if (cardDelegate.controller && cardDelegate.controller.panelActive)
         cardDelegate.controller.collapseGroup(cardDelegate.groupId)
@@ -338,13 +405,13 @@ Item {
     id: expandedGroupRail
     objectName: "expandedGroupRail"
     readonly property bool useGutter: cardDelegate.swipeMargin >= Style.space(14)
-    readonly property real railTop: cardDelegate.isGroupTopVisual ? Style.space(10) : 0
+    readonly property real railTop: cardDelegate.isGroupTopVisual ? Style.space(8) : 0
     readonly property real railBottom: cardDelegate.isGroupBottomVisual
       ? (cardDelegate.inlineHeaderRoom + cardDelegate.surfaceSlotHeight - Style.space(10))
       : cardDelegate.height
 
     visible: cardDelegate.groupExpanded && cardDelegate.trackP > 0.25 && railBottom > railTop
-    opacity: IslandModel.easeOutCubic(IslandModel.segment(cardDelegate.trackP, 0.30, 0.92))
+    opacity: IslandModel.easeOutCubic(IslandModel.segment(cardDelegate.trackP, 0.30, 0.92)) * cardDelegate._unfoldP
     x: useGutter
       ? (cardMotionLayer.x - Style.space(10))
       : (cardMotionLayer.x + Style.space(3))
@@ -410,14 +477,16 @@ Item {
     height: cardDelegate.surfaceSlotHeight
     x: Math.round((parent.width - width) / 2)
     y: cardDelegate.inlineHeaderRoom
-    opacity: (cardDelegate.isVisualAnchor ? 1 : cardDelegate.trackP) * cardDelegate.swipeFade
-    scale: cardDelegate.isVisualAnchor ? 1 : (0.95 + 0.05 * cardDelegate.trackP)
+    opacity: (cardDelegate.isVisualAnchor ? 1 : cardDelegate.trackP) * cardDelegate.swipeFade * cardDelegate._unfoldP
+    scale: (cardDelegate.isVisualAnchor ? 1 : (0.95 + 0.05 * cardDelegate.trackP)) * (0.96 + 0.04 * cardDelegate._unfoldP)
     transform: [
       Translate { x: cardDelegate.swipeX },
       Translate {
-        y: cardDelegate.isVisualAnchor
-          ? 0
-          : (1 - cardDelegate.trackP) * (cardDelegate.bottomBar ? 1 : -1) * cardDelegate.boundedTravel
+        y: (cardDelegate.isVisualAnchor
+            ? 0
+            : (1 - cardDelegate.trackP) * (cardDelegate.bottomBar ? 1 : -1) * cardDelegate.boundedTravel)
+          + (1 - cardDelegate._unfoldP) * (cardDelegate.bottomBar ? 1 : -1)
+            * Math.min(Style.space(48), Math.max(1, cardDelegate.groupMemberIndex) * Style.space(18))
       }
     ]
 
