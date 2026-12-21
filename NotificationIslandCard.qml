@@ -18,10 +18,8 @@ Item {
   property bool groupExpanded: false
   property bool isGroupLead: false
   property int groupMemberIndex: 0
-  property bool showDismiss: false
 
   signal groupToggleClicked()
-  signal dismissClicked()
 
   readonly property bool critical: !!(item && item.urgency === IslandModel.CRITICAL)
   readonly property color accentTone: critical ? Commons.Color.urgent : Commons.Color.accent
@@ -229,54 +227,6 @@ Item {
             : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.54)
           font.family: root.bar.fontFamily
           font.pixelSize: Style.font.caption
-        }
-
-        // Reserved dismiss slot: stays in layout in expandedMode so hovering a
-        // card never shifts the timestamp or group pill horizontally.
-        Item {
-          id: dismissSlot
-          visible: root.expandedMode
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(22)
-          height: Style.space(28)
-
-          Rectangle {
-            id: dismissBtn
-            objectName: "cardDismissBtn"
-            anchors.centerIn: parent
-            width: Style.space(20)
-            height: Style.space(20)
-            radius: Style.space(5)
-            opacity: root.showDismiss ? 1 : 0
-            color: dismissHover.containsMouse
-              ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
-              : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
-            Behavior on opacity { NumberAnimation { duration: Style.duration(110) } }
-
-            Text {
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: "\u00d7"
-              color: dismissHover.containsMouse
-                ? Commons.Color.urgent
-                : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.78)
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-          }
-
-          MouseArea {
-            id: dismissHover
-            anchors.fill: parent
-            enabled: root.expandedMode && root.showDismiss
-            hoverEnabled: true
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: function(mouse) {
-              mouse.accepted = true
-              root.dismissClicked()
-            }
-          }
         }
       }
     }
