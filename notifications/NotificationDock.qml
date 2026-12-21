@@ -43,13 +43,25 @@ Item {
     height: dockRoot.dockHeight
     radius: height / 2
     color: Qt.rgba(dockRoot.bar.background.r, dockRoot.bar.background.g, dockRoot.bar.background.b,
-                   dockRoot.blurActive ? 0.93 : 0.98)
+                   dockRoot.blurActive ? 0.80 : 0.98)
     border.width: 1
-    border.color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.16)
+    border.color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b,
+                          dockRoot.blurActive ? 0.22 : 0.16)
     opacity: dockRoot.dockP
     scale: 0.96 + 0.04 * dockRoot.dockP
     transform: Translate {
       y: (1 - dockRoot.dockP) * (dockRoot.bottomBar ? 1 : -1) * Style.space(10)
+    }
+
+    Rectangle {
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.leftMargin: parent.radius
+      anchors.rightMargin: parent.radius
+      height: 1
+      visible: dockRoot.blurActive
+      color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.15)
     }
 
     Row {

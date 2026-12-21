@@ -1148,13 +1148,13 @@ Item {
                 "    s = st['saved']\n"
                 "    applied = {\n"
                 "        'enabled': True,\n"
-                "        'size': max(s['size'], 6),\n"
-                "        'passes': max(s['passes'], 3),\n"
+                "        'size': max(s['size'], 12),\n"
+                "        'passes': max(s['passes'], 4),\n"
                 "        'contrast': max(s['contrast'], 1.0),\n"
-                "        'brightness': min(s['brightness'], 0.85),\n"
-                "        'vibrancy': max(s['vibrancy'], 0.32),\n"
-                "        'vibrancy_darkness': max(s['vibrancy_darkness'], 0.32),\n"
-                "        'noise': max(s['noise'], 0.01),\n"
+                "        'brightness': min(s['brightness'], 0.92),\n"
+                "        'vibrancy': max(s['vibrancy'], 0.45),\n"
+                "        'vibrancy_darkness': max(s['vibrancy_darkness'], 0.25),\n"
+                "        'noise': max(s['noise'], 0.008),\n"
                 "        'new_optimizations': True,\n"
                 "        'xray': False,\n"
                 "    }\n"
@@ -1189,15 +1189,15 @@ Item {
                 "brightness": 1.0, "vibrancy": 0.17, "vibrancy_darkness": 0.0,
                 "noise": 0.0117, "new_optimizations": True, "xray": False,
             }
-            # Case 1: Disabled default elevates to Omarchy-glass profile and restores cleanly.
+            # Case 1: Disabled default elevates to Soft Vapor Glass profile and restores cleanly.
             state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
             r = subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env, capture_output=True, text=True, check=True)
             self.assertEqual(r.stdout.strip(), "ok")
             mid = json.loads(state_file.read_text())
             self.assertTrue(mid["blur"]["enabled"])
-            self.assertEqual(mid["blur"]["passes"], 3)
-            self.assertEqual(mid["blur"]["size"], 8)
-            self.assertEqual(mid["blur"]["vibrancy"], 0.32)
+            self.assertEqual(mid["blur"]["passes"], 4)
+            self.assertEqual(mid["blur"]["size"], 12)
+            self.assertEqual(mid["blur"]["vibrancy"], 0.45)
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100002", "0"], env=env, check=True)
             self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
 
