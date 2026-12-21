@@ -64,21 +64,52 @@ third-party bar only sees a read-only snapshot of the widget registry.
 
 The clock on the focused monitor expands to show the sender, app icon,
 summary and message. Critical notifications use the theme's urgent border.
-Hover to keep the island open. Otherwise it returns to the clock after about
-5.5 seconds (4 for low urgency, 8 for critical).
+Hover to keep the island open. Otherwise the transient toast returns to the
+clock after about 5.5 seconds (4 for low urgency, 8 for critical) while
+keeping non-ephemeral notifications parked in the inbox so their actions remain
+usable.
 
-- **Open a stack.** When several notifications arrive, the newest stays on
-  top. Click anywhere on the stack, including **Expand all**, to reveal the
-  others as separate cards. This first click opens the stack without launching
-  an app. Scroll to reach older cards if the stack is taller than the screen.
-  The stack stays open while you read. Choose **Collapse** or press **Esc**
-  to fold it back into the clock island.
-- **Width.** At the default scale a single notification is 620 px wide, a
-  stack is 640 px, and the expanded cards are 680 px. On smaller displays
-  they shrink to fit the screen.
+- **Meniscus + count indicator.** While parked or silenced notifications wait,
+  the center clock island shows a luminous 2px bottom edge highlight (top edge
+  on bottom bars) whose width scales with volume, paired with an inline count
+  chip inside the bar height (zero overlap with window tabs). Opening the
+  waterfall marks items seen—softening the highlight to a quiet outline while
+  keeping the honest count until dismissed or activated.
+- **New arrivals when >1 total.** Whenever a fresh notification arrives while
+  others are parked in the inbox, the popup indicates the full waiting count
+  (`+N more`) and peeking cards. Click the stack to unfold the waterfall.
+- **Open & close the waterfall on demand.**
+  - **Built-in keybind (zero config):** `SUPER + CTRL + ,` (`notifications.keyboard`)
+    toggles the waterfall with keyboard focus (`j`/`k` or arrows, `Enter`,
+    `Space` to expand/fold a group, `d` to dismiss, `m` to toggle DND, `Esc`).
+  - **Optional unbound keybind:** `SUPER + N` is unused in Omarchy's default
+    bindings (`o.bind("SUPER + N", "Notifications", { ipc = "notifications.toggle" })`).
+  - **Trackpad gestures (collision-free):** two-finger scroll down on the center
+    clock island opens the waterfall directly; globally, **4-finger swipe UP**
+    is the unused 4-finger cardinal swipe in Omarchy's defaults and can be wired
+    in `~/.config/hypr/input.lua`:
+    ```lua
+    hl.gesture({ fingers = 4, direction = "up", action = function()
+      hl.dispatch(hl.dsp.global("dicey:notifications.toggle"))
+    end })
+    ```
+  - **Click:** click the inline count chip beside the clock.
+  - **Animations & layout:** opening morphs the center island while cards pour
+    out in staggered waterfall order; all cards (including card #0, collapsed
+    group stacks, and unfolded group items) are equi-width (`680 px` at default
+    scale) inside one unified scrollable list so the top card scrolls naturally
+    with the stream. Closing runs a reversed waterfall cascade (furthest cards
+    first) before morphing back into the clock island.
+- **Groupable cards.** Two or more notifications from the same sender collapse
+  into a stacked card (`N ⌄`) and unfold into separate, full-width individual
+  cards (`N ⌃` on the group's first card to fold back).
+- **Optional blurred backdrop:** set `"notificationBackdropBlur": true` in the
+  `bar` section of `~/.config/omarchy/shell.json` to softly dim and blur the
+  desktop behind the waterfall panel when open (passive toasts stay unblurred).
 - **Act on a notification.** Click a single notification or a card in the
-  expanded stack to invoke its default action or focus its app. With Dicey
-  Bar's built-in server, right or middle click dismisses the notification.
+  expanded waterfall to invoke its default action or focus its app. With Dicey
+  Bar's built-in server, right/middle click or the hover `×` dismisses it, and
+  **Clear all** clears the inbox with a two-step safeguard.
 - **Disable the island:** set `"notificationIsland": false` in the `bar`
   section of `~/.config/omarchy/shell.json`.
 

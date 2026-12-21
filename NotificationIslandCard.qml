@@ -4,8 +4,8 @@ import qs.Commons
 import qs.Commons as Commons
 import "NotificationIslandModel.js" as IslandModel
 
-// Shared themed notification card body used by both the anchored lead card
-// and the cascading waterfall cards. Every text element renders PlainText.
+// Shared themed notification card body used by both the morphing lead card
+// and the equi-width cascading waterfall cards. Every text element renders PlainText.
 Item {
   id: root
 
@@ -14,11 +14,19 @@ Item {
   property double nowSeconds: 0
   property bool expandedMode: false
   property bool compact: false
+  property int groupCount: 1
+  property bool groupExpanded: false
+  property bool isGroupLead: false
+  property bool showDismiss: false
+
+  signal groupToggleClicked()
+  signal dismissClicked()
 
   readonly property bool critical: !!(item && item.urgency === IslandModel.CRITICAL)
   readonly property color accentTone: critical ? Commons.Color.urgent : Commons.Color.accent
   readonly property int iconBoxSize: compact ? Style.space(34) : Style.space(40)
   readonly property int iconGlyphSize: compact ? Style.space(20) : Style.space(24)
+  readonly property bool showGroupPill: groupCount >= IslandModel.GROUP_THRESHOLD && isGroupLead
 
   implicitHeight: Math.max(iconWell.height, textColumn.implicitHeight)
 
@@ -79,7 +87,7 @@ Item {
 
     Item {
       width: parent.width
-      height: Math.max(senderText.implicitHeight, ageText.implicitHeight)
+      height: Math.max(senderText.implicitHeight, rightMetaRow.implicitHeight)
 
       Rectangle {
         id: senderDot
@@ -95,8 +103,9 @@ Item {
         id: senderText
         anchors.left: senderDot.right
         anchors.leftMargin: Style.space(6)
-        anchors.right: ageText.visible ? ageText.left : parent.right
-        anchors.rightMargin: ageText.visible ? Style.space(8) : 0
+        anchors.right: rightMetaRow.left
+        anchors.rightMargin: Style.space(8)
+        anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
         text: IslandModel.senderLabel(root.item)
         color: root.critical
@@ -109,18 +118,110 @@ Item {
         maximumLineCount: 1
       }
 
-      Text {
-        id: ageText
+      Row {
+        id: rightMetaRow
         anchors.right: parent.right
-        anchors.verticalCenter: senderText.verticalCenter
-        visible: text !== ""
-        textFormat: Text.PlainText
-        text: IslandModel.ageLabel(root.item ? root.item.ts : 0, root.nowSeconds)
-        color: root.critical
-          ? Commons.Color.urgent
-          : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.58)
-        font.family: root.bar.fontFamily
-        font.pixelSize: Style.font.caption
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(6)
+
+        // Minimal inline group expand/fold toggle on the group's lead card only.
+        Rectangle {
+          id: groupPill
+          visible: root.showGroupPill
+          anchors.verticalCenter: parent.verticalCenter
+          width: groupPillRow.implicitWidth + Style.space(12)
+          height: Math.max(Style.space(18), groupPillRow.implicitHeight + Style.space(4))
+          radius: height / 2
+          color: groupPillHover.containsMouse
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
+            : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.12)
+          border.width: 1
+          border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.36)
+
+          Row {
+            id: groupPillRow
+            anchors.centerIn: parent
+            spacing: Style.space(3)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: String(root.groupCount)
+              color: Commons.Color.accent
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.groupExpanded ? "\u{f0143}" : "\u{f0140}"
+              color: Commons.Color.accent
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          MouseArea {
+            id: groupPillHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) {
+              mouse.accepted = true
+              root.groupToggleClicked()
+            }
+          }
+        }
+
+        Text {
+          id: ageText
+          anchors.verticalCenter: parent.verticalCenter
+          visible: text !== ""
+          textFormat: Text.PlainText
+          text: IslandModel.ageLabel(root.item ? root.item.ts : 0, root.nowSeconds)
+          color: root.critical
+            ? Commons.Color.urgent
+            : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.58)
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        Rectangle {
+          id: dismissBtn
+          visible: root.expandedMode && root.showDismiss
+          anchors.verticalCenter: parent.verticalCenter
+          width: Style.space(18)
+          height: Style.space(18)
+          radius: Style.space(4)
+          color: dismissHover.containsMouse
+            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
+            : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "\u00d7"
+            color: dismissHover.containsMouse
+              ? Commons.Color.urgent
+              : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.72)
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          MouseArea {
+            id: dismissHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) {
+              mouse.accepted = true
+              root.dismissClicked()
+            }
+          }
+        }
       }
     }
 

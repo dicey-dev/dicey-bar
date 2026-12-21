@@ -28,7 +28,10 @@ Item {
   property bool paused: false
 
   signal arrived(var row)
+  signal silentArrived(var row)
+  signal parked(string key)
   signal closed(string key)
+  signal toggleWaterfallRequested(string source)
 
   // ------------------------------------------------------------- displays
   readonly property var displayNames: Quickshell.screens.map(function(screen) { return screen.name })
@@ -133,8 +136,19 @@ Item {
   property int refsRevision: 0
   property int keySeed: 0
   property var remainingMs: ({})
+  property bool hasActiveTimers: false
 
   ListModel { id: toasts }
+
+  function syncActiveTimers() {
+    for (var key in remainingMs) {
+      if (remainingMs[key] > 0) {
+        hasActiveTimers = true
+        return
+      }
+    }
+    hasActiveTimers = false
+  }
 
   readonly property int maxLiveNotifications: 100
   property var liveKeys: Object.create(null)
@@ -153,20 +167,22 @@ Item {
     if (!liveKeys[key]) return
     delete liveKeys[key]
     delete remainingMs[key]
+    syncActiveTimers()
   }
 
   // Single expiry clock replacing Toast.qml's per-card timer. Runs only while
-  // at least one live notification is present and not paused by island hover.
+  // at least one non-parked toast has a finite countdown and is not paused.
   Timer {
     id: expiryTick
     interval: 500
     repeat: true
-    running: toasts.count > 0 && !daemon.paused
+    running: daemon.hasActiveTimers && !daemon.paused
     onTriggered: daemon.tickExpirations(interval)
   }
 
   function tickExpirations(elapsed) {
     var expiredKeys = []
+    var parkedKeys = []
     for (var i = 0; i < toasts.count; i++) {
       var row = toasts.get(i)
       var key = String(row.key)
@@ -174,10 +190,19 @@ Item {
       if (left === undefined || left <= 0) continue
       left -= elapsed
       remainingMs[key] = left
-      if (left <= 0) expiredKeys.push(key)
+      if (left <= 0) {
+        if (Delivery.isEphemeral(row)) expiredKeys.push(key)
+        else {
+          remainingMs[key] = 0
+          parkedKeys.push(key)
+        }
+      }
     }
+    syncActiveTimers()
     for (var j = 0; j < expiredKeys.length; j++)
       closeToast(expiredKeys[j], "expired")
+    for (var p = 0; p < parkedKeys.length; p++)
+      parked(parkedKeys[p])
   }
 
   function nextKey() {
@@ -237,14 +262,21 @@ Item {
 
     var muted = Delivery.quietReason(row, doNotDisturb, fullscreenOn(focusedDisplayName))
     if (muted) {
-      if (!Delivery.isEphemeral(row)) storeRecord(row, muted)
-      release(key)
-      if (rowIndexFor(key) < 0) {
-        releaseLive(key)
-        storeDrop(key)
-      } else {
-        liveKeys[key].row = null
+      if (Delivery.isEphemeral(row)) {
+        release(key)
+        if (rowIndexFor(key) < 0) {
+          releaseLive(key)
+          storeDrop(key)
+        } else {
+          liveKeys[key].row = null
+        }
+        return
       }
+      // Keep non-ephemeral silenced notifications parked in the inbox without
+      // showing a toast popup, so DND updates the resting count cleanly.
+      row.duration = 0
+      storePut(row)
+      admitRow(row, false)
       return
     }
 
@@ -303,8 +335,10 @@ Item {
       var at = daemon.rowIndexFor(key)
       if (at >= 0) Store.applyTo(toasts, at, ready)
       else toasts.insert(0, ready)
-      daemon.remainingMs[key] = Number(ready.duration || 0)
+      daemon.remainingMs[key] = shouldAnnounce ? Number(ready.duration || 0) : 0
+      daemon.syncActiveTimers()
       if (shouldAnnounce) daemon.arrived(ready)
+      else daemon.silentArrived(ready)
     })
   }
 
@@ -337,6 +371,41 @@ Item {
     var keys = Object.keys(liveKeys)
     for (var i = 0; i < keys.length; i++) finishClose(keys[i], reason || "dismissed")
     return keys.length
+  }
+
+  function dismissKeys(keys) {
+    if (!Array.isArray(keys)) return 0
+    var removed = 0
+    for (var i = 0; i < keys.length; i++) {
+      var k = String(keys[i] || "")
+      if (k && liveKeys[k]) {
+        finishClose(k, "dismissed")
+        removed++
+      }
+    }
+    return removed
+  }
+
+  function liveRows() {
+    var out = []
+    for (var i = 0; i < toasts.count; i++) {
+      var r = toasts.get(i)
+      out.push({
+        key: String(r.key || ""),
+        app: String(r.app || ""),
+        source: String(r.source || ""),
+        groupKey: String(r.groupKey || ""),
+        appIcon: String(r.appIcon || ""),
+        summary: String(r.summary || ""),
+        body: String(r.body || ""),
+        code: String(r.code || ""),
+        sticky: r.sticky === true,
+        transient: r.transient === true,
+        urgency: Number(r.urgency || 1),
+        ts: Number(r.ts || 0)
+      })
+    }
+    return out
   }
 
   function newestLive() {
@@ -838,6 +907,8 @@ Item {
     function act(): string { return daemon.actOnNewest() ? "ok" : "none" }
     function dismissOne(): string { return daemon.dismissNewest() ? "ok" : "none" }
     function dismissAll(): string { daemon.clearAll("dismissed"); return "ok" }
+    function keyboard(): string { daemon.toggleWaterfallRequested("keyboard"); return "ok" }
+    function toggle(): string { daemon.toggleWaterfallRequested("ipc"); return "ok" }
 
     function invokeLast(): string {
       var key = daemon.newestLive()

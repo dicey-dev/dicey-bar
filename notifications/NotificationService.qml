@@ -126,7 +126,10 @@ Item {
   }
 
   signal arrived(var row)
+  signal silentArrived(var row)
+  signal parked(string key)
   signal closed(string key)
+  signal toggleWaterfallRequested(string source)
 
   function setDoNotDisturb(value) {
     if (serverActive) daemonLoader.item.setDoNotDisturb(value)
@@ -143,6 +146,22 @@ Item {
 
   function dismiss(key) {
     if (serverActive) daemonLoader.item.closeToast(String(key || ""), "dismissed")
+  }
+
+  function dismissKeys(keys) {
+    if (serverActive) daemonLoader.item.dismissKeys(keys)
+  }
+
+  function clearAll() {
+    if (serverActive) daemonLoader.item.clearAll("dismissed")
+  }
+
+  function copyCode(code, key) {
+    if (serverActive) daemonLoader.item.copyCode(String(code || ""), String(key || ""))
+  }
+
+  function liveRows() {
+    return serverActive ? daemonLoader.item.liveRows() : []
   }
 
   function applyShellConfig(raw) {
@@ -180,6 +199,9 @@ Item {
   Connections {
     target: daemonLoader.item
     function onArrived(row) { service.arrived(row) }
+    function onSilentArrived(row) { service.silentArrived(row) }
+    function onParked(key) { service.parked(key) }
     function onClosed(key) { service.closed(key) }
+    function onToggleWaterfallRequested(source) { service.toggleWaterfallRequested(source) }
   }
 }
