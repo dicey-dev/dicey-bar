@@ -78,21 +78,19 @@ usable.
 - **New arrivals when >1 total.** Whenever a fresh notification arrives while
   others are parked in the inbox, the popup indicates the full waiting count
   (`+N more`) and peeking cards. Click the stack to unfold the waterfall.
-- **Open & close the waterfall on demand.**
-  - **Built-in keybind (zero config):** `SUPER + CTRL + ,` (`notifications.keyboard`)
-    toggles the waterfall with keyboard focus (`j`/`k` or arrows, `Enter`,
-    `Space` to expand/fold a group, `d` to dismiss, `m` to toggle DND, `Esc`).
-  - **Optional unbound keybind:** `SUPER + N` is unused in Omarchy's default
-    bindings (`o.bind("SUPER + N", "Notifications", { ipc = "notifications.toggle" })`).
-  - **Trackpad gestures (collision-free):** two-finger scroll down on the center
-    clock island opens the waterfall directly; globally, **4-finger swipe UP**
-    is the unused 4-finger cardinal swipe in Omarchy's defaults and can be wired
-    in `~/.config/hypr/input.lua`:
-    ```lua
-    hl.gesture({ fingers = 4, direction = "up", action = function()
-      hl.dispatch(hl.dsp.global("dicey:notifications.toggle"))
-    end })
-    ```
+- **Open & close the waterfall on demand (zero config, collision-free).**
+  - **Keybinds:** `SUPER + CTRL + ,` (Omarchy's built-in `notifications.keyboard`)
+    and **`SUPER + N`** (registered live at runtime without editing
+    `~/.config/hypr/bindings.lua`, shown in Omarchy's `SUPER + K` keybindings
+    menu, never overwriting an existing user binding, and removed cleanly on
+    unload). Inside the waterfall: `j`/`k` or arrows, `Enter`, `Space` to
+    expand/fold a group, `d` to dismiss, `m` to toggle DND, `b` to toggle
+    backdrop blur, `Esc` to fold/close.
+  - **Trackpad gestures:** two-finger scroll down on the center clock island,
+    plus **`4-finger swipe UP`** registered live at runtime (the unused
+    4-finger cardinal swipe in Omarchy's defaults; never overwrites a user
+    gesture and removed cleanly on unload). Set `"notificationShortcuts": false`
+    under `bar` in `shell.json` to opt out of runtime shortcut registration.
   - **Click:** click the inline count chip beside the clock.
   - **Animations & layout:** opening morphs the center island while cards pour
     out in staggered waterfall order; all cards (including card #0, collapsed
@@ -103,9 +101,10 @@ usable.
 - **Groupable cards.** Two or more notifications from the same sender collapse
   into a stacked card (`N ⌄`) and unfold into separate, full-width individual
   cards (`N ⌃` on the group's first card to fold back).
-- **Optional blurred backdrop:** set `"notificationBackdropBlur": true` in the
-  `bar` section of `~/.config/omarchy/shell.json` to softly dim and blur the
-  desktop behind the waterfall panel when open (passive toasts stay unblurred).
+- **Optional blurred backdrop:** click **Blur** in the waterfall Control Dock
+  (or press `b` while open, or set `"notificationBackdropBlur": true` in
+  `shell.json`'s `bar` section) to persist and toggle a soft dimmed blur behind
+  the open waterfall panel (passive toasts stay unblurred).
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, right/middle click or the hover `×` dismisses it, and
