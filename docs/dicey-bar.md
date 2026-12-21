@@ -93,28 +93,31 @@ usable.
     under `bar` in `shell.json` to opt out of runtime shortcut registration.
   - **Click:** click the inline count beside the clock.
   - **Animations & layout:** opening smoothly morphs the center island while
-    cards pour out in staggered waterfall order; every card (including card #0,
-    collapsed group stacks, and unfolded group items) shares uniform thickness
-    and equal width (`680 px` at default scale) inside one keyed scrollable list
-    so the top card scrolls naturally and dismissing a card glides remaining
-    cards up cleanly. Closing runs a reversed waterfall cascade (furthest cards
-    first) before morphing card #0 back into the clock island.
+    cards pour out in staggered waterfall order; every card shares equal width
+    (`680 px` at default scale) and a comfortable minimum height while growing
+    naturally for multi-line messages inside one keyed scrollable list with the
+    scrollbar floating cleanly in the right gutter. Dismissing a card glides
+    remaining cards up cleanly, and closing runs a reversed waterfall cascade
+    before morphing the anchor card back into the clock island.
 - **Groupable cards.** Two or more notifications from the same sender collapse
   into a stacked card (`N messages ⌄`) and unfold into separate, full-width
-  individual cards with tighter intra-group spacing. Every member of an expanded
-  group carries an explicit collapse control (`Collapse N ⌃` on the lead card
-  and `2 of N ⌃` on subsequent cards, plus `←`/`→`/`Space` on the keyboard),
-  while `Esc` always closes the entire notification panel in one reverse cascade.
+  individual cards linked by a continuous left accent rail with tight `4 px`
+  intra-group spacing and generous `18 px` separation between groups. Every
+  member of an expanded group carries an explicit collapse control
+  (`Collapse N ⌃` on the lead card and `2 of N ⌃` on subsequent cards, plus
+  `←`/`→`/`Space` on the keyboard), while `Esc` always closes the entire
+  notification panel in one reverse cascade.
 - **Optional blurred backdrop (Soft Vapor Blur + frosted glass cards):** click
   **Blur** in the shared command dock (or press `b` while open, or set
   `"notificationBackdropBlur": true` in `shell.json`'s `bar` section) to persist
   and toggle a native `BackgroundEffect.blurRegion` + `HyprlandWindow.opacity`
-  high-radius vapor blur (`size >= 12`, `passes >= 4`, `vibrancy >= 0.45`,
-  whisper-light tint) paired with translucent glass cards and dock (`78–80%`
-  surface opacity, subtle upper sheen, and top specular hairline) that dissolve
-  smoothly with the waterfall (passive toasts stay unblurred, and Hyprland's
-  original blur settings are restored when the panel closes without overwriting
-  concurrent manual edits).
+  bright, vibrant high-radius vapor blur (`size >= 14`, `passes >= 4`,
+  `vibrancy >= 0.72`, `brightness >= 1.06`, airy accent-tinted wash) paired with
+  translucent frosted glass cards and dock (`56–60%` surface opacity, luminous
+  upper sheen, and top specular hairline) that dissolve smoothly with the
+  waterfall (passive toasts stay unblurred, and Hyprland's original blur
+  settings are restored when the panel closes without overwriting concurrent
+  manual edits).
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, hover any card or collapsed group and two-finger swipe

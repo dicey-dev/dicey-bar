@@ -3,6 +3,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Full-screen dismissal surface and native frosted-glass backdrop shown ONLY
 // while the notification center panel is mounted. Uses Wayland's native
@@ -45,8 +46,8 @@ PanelWindow {
     right: true
   }
 
-  // Whisper-light vertical tint so Hyprland's creamy high-radius vapor blur
-  // stays airy and luminous while HyprlandWindow.opacity fades blur smoothly.
+  // Airy luminous vapor wash with zero dark mud so Hyprland's vibrant high-radius
+  // blur stays soft, bright, and colorful even over dark terminal/editor windows.
   Rectangle {
     id: backdropSurface
     anchors.fill: parent
@@ -55,13 +56,19 @@ PanelWindow {
       GradientStop {
         position: 0.0
         color: backdrop.blurActive && backdrop.bar
-          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.14)
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.09)
+          : "transparent"
+      }
+      GradientStop {
+        position: 0.55
+        color: backdrop.blurActive && backdrop.bar
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.035)
           : "transparent"
       }
       GradientStop {
         position: 1.0
         color: backdrop.blurActive && backdrop.bar
-          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.06)
+          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.03)
           : "transparent"
       }
     }

@@ -43,10 +43,10 @@ Item {
     height: dockRoot.dockHeight
     radius: height / 2
     color: Qt.rgba(dockRoot.bar.background.r, dockRoot.bar.background.g, dockRoot.bar.background.b,
-                   dockRoot.blurActive ? 0.80 : 0.98)
+                   dockRoot.blurActive ? 0.60 : 0.98)
     border.width: 1
     border.color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b,
-                          dockRoot.blurActive ? 0.22 : 0.16)
+                          dockRoot.blurActive ? 0.26 : 0.16)
     clip: true
     opacity: dockRoot.dockP
     scale: 0.96 + 0.04 * dockRoot.dockP
@@ -61,9 +61,9 @@ Item {
       gradient: Gradient {
         GradientStop {
           position: 0.0
-          color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.055)
+          color: Qt.rgba(1, 1, 1, 0.085)
         }
-        GradientStop { position: 0.55; color: "transparent" }
+        GradientStop { position: 0.58; color: "transparent" }
       }
     }
 
@@ -75,7 +75,7 @@ Item {
       anchors.rightMargin: parent.radius
       height: 1
       visible: dockRoot.blurActive
-      color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.16)
+      color: Qt.rgba(1, 1, 1, 0.22)
     }
 
     Row {

@@ -43,7 +43,9 @@ Item {
     height: width
     radius: Style.space(10)
     anchors.left: parent.left
-    anchors.verticalCenter: parent.verticalCenter
+    y: textColumn.implicitHeight > height + Style.space(24)
+      ? Style.space(2)
+      : Math.round((root.implicitHeight - height) / 2)
     color: root.critical
       ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
       : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.06)
@@ -239,10 +241,10 @@ Item {
       font.family: root.bar.fontFamily
       font.pixelSize: Style.font.subtitle
       font.bold: true
-      wrapMode: Text.NoWrap
-      maximumLineCount: 1
+      wrapMode: root.expandedMode ? Text.Wrap : Text.NoWrap
+      maximumLineCount: root.expandedMode ? 2 : 1
       elide: Text.ElideRight
-      lineHeight: 1.2
+      lineHeight: 1.22
     }
 
     Text {
@@ -254,9 +256,11 @@ Item {
       font.family: root.bar.fontFamily
       font.pixelSize: Style.font.body
       wrapMode: Text.Wrap
-      maximumLineCount: root.compact ? 1 : 2
+      maximumLineCount: root.expandedMode
+        ? (root.compact ? 4 : 6)
+        : (root.compact ? 1 : 2)
       elide: Text.ElideRight
-      lineHeight: 1.28
+      lineHeight: 1.32
     }
   }
 }

@@ -15,9 +15,10 @@ Item {
   required property var controller
   required property real expandedWidth
   required property real swipeMargin
-  required property real uniformCardHeight
+  required property real minCardHeight
   required property real cardRadius
   required property real cardPadX
+  required property real cardPadY
   required property bool compactLayout
   required property real groupPeekRoom
   required property real intraGroupGap
@@ -44,16 +45,19 @@ Item {
     for (let i = 0; i < entries.length; i++) {
       let e = entries[i]
       let next = i + 1 < entries.length ? entries[i + 1] : null
-      total += uniformCardHeight
+      total += minCardHeight
         + (e.kind === "group" ? groupPeekRoom : 0)
         + IslandModel.gapAfter(e, next, intraGroupGap, interGroupGap)
     }
     return total
   }
+  readonly property real effectiveContentHeight: waterfallFlick.contentHeight > 0
+    ? waterfallFlick.contentHeight
+    : contentHeightAnalytical
   readonly property real viewportHeight: controller && controller.entryCount > 0
-    ? Math.min(contentHeightAnalytical, maxViewportHeight)
+    ? Math.min(effectiveContentHeight, maxViewportHeight)
     : 0
-  readonly property bool scrollable: contentHeightAnalytical > maxViewportHeight + 1
+  readonly property bool scrollable: effectiveContentHeight > maxViewportHeight + 1
 
   width: expandedWidth
   height: viewportHeight
@@ -296,9 +300,11 @@ Item {
       controller: waterfallRoot.controller
       listView: waterfallFlick
       expandedWidth: waterfallRoot.expandedWidth
-      uniformCardHeight: waterfallRoot.uniformCardHeight
+      swipeMargin: waterfallRoot.swipeMargin
+      minCardHeight: waterfallRoot.minCardHeight
       cardRadius: waterfallRoot.cardRadius
       cardPadX: waterfallRoot.cardPadX
+      cardPadY: waterfallRoot.cardPadY
       compactLayout: waterfallRoot.compactLayout
       groupPeekRoom: waterfallRoot.groupPeekRoom
       anchorStartWidth: waterfallRoot.anchorStartWidth
@@ -333,16 +339,33 @@ Item {
     onWheel: function(wheel) { waterfallRoot.handleWaterfallWheel(wheel) }
   }
 
-  // Fixed viewport scroll thumb outside moving list content.
+  // Fixed viewport scrollbar floating cleanly in the right gutter outside the
+  // card column so it never overlaps notification card borders or timestamps.
   Rectangle {
+    id: scrollbarTrack
+    objectName: "waterfallScrollbar"
+    readonly property real gutterInset: Style.space(10)
+    readonly property real scrollRange: Math.max(1, waterfallFlick.contentHeight - waterfallFlick.height)
+    readonly property real scrollFraction: Math.max(0, Math.min(1, waterfallFlick.contentY / scrollRange))
+
     visible: waterfallRoot.scrollable && !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
     width: Style.space(3)
     radius: width / 2
-    anchors.right: parent.right
-    anchors.rightMargin: Style.space(3)
-    y: (waterfallFlick.height - height) * waterfallFlick.contentY
-      / Math.max(1, waterfallFlick.contentHeight - waterfallFlick.height)
-    height: Math.max(Style.space(24), waterfallFlick.height * waterfallFlick.height / Math.max(1, waterfallFlick.contentHeight))
-    color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.58)
+    x: waterfallRoot.swipeMargin >= Style.space(14)
+      ? (waterfallRoot.width + gutterInset)
+      : (waterfallRoot.width - width - Style.space(2))
+    y: Style.space(6)
+    height: Math.max(0, waterfallFlick.height - Style.space(12))
+    color: Qt.rgba(waterfallRoot.bar.foreground.r, waterfallRoot.bar.foreground.g, waterfallRoot.bar.foreground.b, 0.10)
+
+    Rectangle {
+      width: parent.width
+      radius: parent.radius
+      height: Math.min(
+        parent.height,
+        Math.max(Style.space(28), parent.height * waterfallFlick.height / Math.max(1, waterfallFlick.contentHeight)))
+      y: Math.round((parent.height - height) * scrollbarTrack.scrollFraction)
+      color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.62)
+    }
   }
 }

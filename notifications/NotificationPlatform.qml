@@ -56,12 +56,12 @@ Item {
     "local s = _G._dicey_saved_blur; " +
     "local applied = { " +
     "  enabled = true, " +
-    "  size = math.max(s.size or 0, 12), " +
+    "  size = math.max(s.size or 0, 14), " +
     "  passes = math.max(s.passes or 0, 4), " +
-    "  contrast = math.max(s.contrast or 0, 1.0), " +
-    "  brightness = math.min(s.brightness or 1.0, 0.92), " +
-    "  vibrancy = math.max(s.vibrancy or 0, 0.45), " +
-    "  vibrancy_darkness = math.max(s.vibrancy_darkness or 0, 0.25), " +
+    "  contrast = math.max(s.contrast or 0, 1.04), " +
+    "  brightness = math.max(s.brightness or 0, 1.06), " +
+    "  vibrancy = math.max(s.vibrancy or 0, 0.72), " +
+    "  vibrancy_darkness = math.max(s.vibrancy_darkness or 0, 0.45), " +
     "  noise = math.max(s.noise or 0, 0.008), " +
     "  new_optimizations = true, " +
     "  xray = false " +
