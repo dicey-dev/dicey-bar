@@ -85,7 +85,7 @@ usable.
     menu, never overwriting an existing user binding, and removed cleanly on
     unload). Inside the waterfall: `j`/`k` or arrows, `Enter`, `Space` to
     expand/fold a group, `d` to dismiss, `m` to toggle DND, `b` to toggle
-    backdrop blur, `Esc` to fold/close.
+    backdrop blur, `Esc` to close.
   - **Trackpad gestures:** two-finger scroll down on the center clock island,
     plus **`4-finger swipe UP`** registered live at runtime (the unused
     4-finger cardinal swipe in Omarchy's defaults; never overwrites a user
@@ -105,13 +105,16 @@ usable.
   group carries an explicit collapse control (`Collapse N ⌃` on the lead card
   and `2 of N ⌃` on subsequent cards, plus `←`/`→`/`Space` on the keyboard),
   while `Esc` always closes the entire notification panel in one reverse cascade.
-- **Optional blurred backdrop:** click **Blur** in the shared command dock
-  (or press `b` while open, or set `"notificationBackdropBlur": true` in
-  `shell.json`'s `bar` section) to persist and toggle a native
-  `BackgroundEffect.blurRegion` + `HyprlandWindow.opacity` frosted glass blur
-  that dissolves smoothly with the waterfall (passive toasts stay unblurred, and
-  Hyprland's original blur settings are restored when the panel closes without
-  overwriting concurrent manual edits).
+- **Optional blurred backdrop (Soft Vapor Blur + frosted glass cards):** click
+  **Blur** in the shared command dock (or press `b` while open, or set
+  `"notificationBackdropBlur": true` in `shell.json`'s `bar` section) to persist
+  and toggle a native `BackgroundEffect.blurRegion` + `HyprlandWindow.opacity`
+  high-radius vapor blur (`size >= 12`, `passes >= 4`, `vibrancy >= 0.45`,
+  whisper-light tint) paired with translucent glass cards and dock (`78–80%`
+  surface opacity, subtle upper sheen, and top specular hairline) that dissolve
+  smoothly with the waterfall (passive toasts stay unblurred, and Hyprland's
+  original blur settings are restored when the panel closes without overwriting
+  concurrent manual edits).
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, hover any card or collapsed group and two-finger swipe

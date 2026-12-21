@@ -47,10 +47,24 @@ Item {
     border.width: 1
     border.color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b,
                           dockRoot.blurActive ? 0.22 : 0.16)
+    clip: true
     opacity: dockRoot.dockP
     scale: 0.96 + 0.04 * dockRoot.dockP
     transform: Translate {
       y: (1 - dockRoot.dockP) * (dockRoot.bottomBar ? 1 : -1) * Style.space(10)
+    }
+
+    Rectangle {
+      anchors.fill: parent
+      radius: parent.radius
+      visible: dockRoot.blurActive
+      gradient: Gradient {
+        GradientStop {
+          position: 0.0
+          color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.055)
+        }
+        GradientStop { position: 0.55; color: "transparent" }
+      }
     }
 
     Rectangle {
@@ -61,7 +75,7 @@ Item {
       anchors.rightMargin: parent.radius
       height: 1
       visible: dockRoot.blurActive
-      color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.15)
+      color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.16)
     }
 
     Row {

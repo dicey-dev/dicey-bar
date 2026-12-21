@@ -259,26 +259,40 @@ Item {
       }
     ]
 
-    // Subtle stacked peek edges beneath collapsed group cards.
+    // Subtle stacked peek edges clipped strictly to the exposed lip outside
+    // cardSurface so translucent glass cards never show inner overlap seams.
     Repeater {
       model: cardDelegate.isCollapsedGroup ? 2 : 0
 
-      Rectangle {
+      Item {
+        id: peekClip
         required property int index
         readonly property int depth: index + 1
+        readonly property real lipStep: Style.space(5)
+        readonly property real seamOverlap: depth === 1 ? 1 : 0
         z: -depth
         visible: cardDelegate.trackP > 0.25
         opacity: Math.max(0, Math.min(0.92, (cardDelegate.trackP - 0.25) / 0.55))
-        width: Math.max(1, cardSurface.width - 2 * Style.space(10) * depth)
-        height: cardSurface.height
-        x: Math.round((parent.width - width) / 2)
-        y: cardSurface.y + (cardDelegate.bottomBar ? -1 : 1) * Style.space(5) * depth
-        radius: cardSurface.radius
-        color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                       cardDelegate.blurActive ? 0.68 : 0.96)
-        border.width: 1
-        border.color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                              (cardDelegate.blurActive ? 0.16 : 0.12) - 0.03 * depth)
+        x: 0
+        width: parent.width
+        y: cardDelegate.bottomBar
+          ? (cardSurface.y - depth * lipStep)
+          : (cardSurface.y + cardSurface.height + (depth - 1) * lipStep - seamOverlap)
+        height: lipStep + seamOverlap
+        clip: true
+
+        Rectangle {
+          width: Math.max(1, cardSurface.width - 2 * Style.space(10) * peekClip.depth)
+          height: cardSurface.height
+          x: Math.round((peekClip.width - width) / 2)
+          y: (cardSurface.y + (cardDelegate.bottomBar ? -1 : 1) * peekClip.lipStep * peekClip.depth) - peekClip.y
+          radius: cardSurface.radius
+          color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
+                         cardDelegate.blurActive ? 0.68 : 0.96)
+          border.width: 1
+          border.color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
+                                (cardDelegate.blurActive ? 0.18 : 0.12) - 0.03 * peekClip.depth)
+        }
       }
     }
 
