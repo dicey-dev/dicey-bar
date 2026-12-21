@@ -1135,10 +1135,6 @@ Item {
 
   Component.onCompleted: {
     applyBarConfig()
-    if (hostReady) {
-      syncBackdropBlurRule()
-      syncNotificationShortcuts()
-    }
   }
 
   function adjustCenterRevealHeld(delta) {
@@ -1676,7 +1672,7 @@ Item {
     }
 
     function expandCenter() {
-      if (root.islandPanelMode && barWindow.screen && root.islandScreen === String(barWindow.screen.name || "")) return
+      if (notificationController.panelMounted && barWindow.screen && notificationController.screenName === String(barWindow.screen.name || "")) return
       panelCenterRevealTimer.stop()
       panelCenterCollapseTimer.stop()
       panelCenterRevealHeld = true
@@ -2010,17 +2006,22 @@ Item {
             }
           }
 
-          // Feathered Meniscus ambient edge highlight for parked/unseen notifications.
+          // Feathered Meniscus ambient edge highlight for parked/unseen notifications,
+          // fading smoothly out via notificationController.meniscusOpacity during morph.
+          readonly property string screenNameStr: barWindow.screen ? String(barWindow.screen.name || "") : ""
+          readonly property real notifMorphMeniscus: notificationController.screenName === screenNameStr
+            ? notificationController.meniscusOpacity
+            : 1.0
           readonly property bool showMeniscus: root.islandEnabled
             && centerModules.width > 0
-            && !notificationIsland.open
+            && notifMorphMeniscus > 0.01
             && (root.islandInboxCount > 0 || root.islandDnd)
           readonly property color meniscusTone: root.islandHasCriticalUnseen && !root.islandDnd
             ? Commons.Color.urgent
             : Commons.Color.accent
-          readonly property real meniscusAlpha: root.islandDnd
+          readonly property real meniscusAlpha: (root.islandDnd
             ? 0.45
-            : (root.islandUnseenCount > 0 ? 0.95 : 0.42)
+            : (root.islandUnseenCount > 0 ? 0.95 : 0.42)) * notifMorphMeniscus
 
           Rectangle {
             anchors.left: parent.left
@@ -2032,7 +2033,9 @@ Item {
             height: Math.round(parent.height * 0.5)
             radius: Math.max(0, parent.radius - 1)
             visible: centerIsland.showMeniscus
-            opacity: centerIsland.showMeniscus ? (root.islandUnseenCount > 0 && !root.islandDnd ? 0.16 : 0.05) : 0
+            opacity: centerIsland.showMeniscus
+              ? ((root.islandUnseenCount > 0 && !root.islandDnd ? 0.16 : 0.05) * centerIsland.notifMorphMeniscus)
+              : 0
             gradient: Gradient {
               GradientStop {
                 position: 0.0
@@ -2085,7 +2088,7 @@ Item {
           // opens the notification waterfall (collision-free with Omarchy defaults).
           WheelHandler {
             id: centerPullWheel
-            enabled: root.islandEnabled && !notificationIsland.open && !root.barHidden
+            enabled: root.islandEnabled && !notificationController.mapped && !root.barHidden
             acceptedDevices: PointerDevice.TouchPad | PointerDevice.Mouse
             property real pullAccum: 0
             onWheel: function(event) {
@@ -2130,24 +2133,25 @@ Item {
           visible: entries.length > 0 || dragTrayActive
           anchors.centerIn: parent
           z: 1
-          opacity: notificationIsland.open ? 0 : 1
-          Behavior on opacity {
-            NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
-          }
+          opacity: notificationController.screenName === (barWindow.screen ? String(barWindow.screen.name || "") : "")
+            ? notificationController.clockContentOpacity
+            : 1.0
         }
 
         NotificationBackdrop {
           id: notificationBackdrop
           bar: root
+          controller: notificationController
+          platform: notificationPlatform
           screen: barWindow.screen
           screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
-          active: notificationIsland.open && notificationIsland.panelMode && !notificationIsland.closingWaterfall
-          onDismissed: notificationIsland.beginReverseWaterfallClose()
         }
 
         NotificationIsland {
           id: notificationIsland
           bar: root
+          controller: notificationController
+          platform: notificationPlatform
           anchorItem: centerIsland
           screen: barWindow.screen
           screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
@@ -2306,11 +2310,7 @@ Item {
   Displays.DisplayService { id: displayServiceItem; bar: root }
   Component { id: displaysWidgetComponent; Displays.DisplaysWidget { } }
 
-  // Notification island: expands the center pill when a notification arrives.
-  // When the user disables `omarchy.notifications`, our temporary headless
-  // NotificationDaemon takes over org.freedesktop.Notifications so no host
-  // toast duplicates the island. Otherwise the island reads Omarchy's
-  // live.json snapshot read-only without starting a second server.
+  // Notification center: inbox + controller + Hyprland platform adapter.
   // `bar.notificationIsland: false` in shell.json turns the island off.
   readonly property bool islandEnabled: !(Util.isPlainObject(barConfig) && barConfig.notificationIsland === false)
   readonly property bool notificationShortcutsEnabled: islandEnabled
@@ -2319,46 +2319,14 @@ Item {
   readonly property bool notificationBackdropBlur: _backdropBlurOverride !== undefined
     ? !!_backdropBlurOverride
     : !!(Util.isPlainObject(barConfig) && barConfig.notificationBackdropBlur === true)
-  readonly property var notificationService: notificationServiceItem.serverActive
-    ? notificationServiceItem
-    : (root.shell ? root.shell.firstPartyServiceFor("omarchy.notifications") : null)
-  readonly property bool islandDnd: !!(notificationService && notificationService.doNotDisturb)
-  property var islandInbox: []
-  property var islandSeenKeys: ({})
-  readonly property int islandInboxCount: IslandModel.activeCount(islandInbox)
-  readonly property int islandUnseenCount: IslandModel.unseenCount(islandInbox, islandSeenKeys)
-  readonly property bool islandHasCriticalUnseen: IslandModel.hasCriticalUnseen(islandInbox, islandSeenKeys)
-  property var islandItem: null
-  // Newest first; islandItem is its head. Length is the exact count of unique
-  // active notifications in the open island (no lossy cap at 3).
-  property var islandStack: []
-  property bool islandExpanded: false
-  property bool islandPanelMode: false
-  property int islandCloseSerial: 0
-  property string islandScreen: ""
-  property int islandSerial: 0
-  property var islandSeen: null
-  property string islandActivateKey: ""
-  property int islandHostCount: -1
-  property var islandHovered: []
-  property bool _backdropBlurRuleApplied: false
-  property var _activeBlurBackdrops: []
-  property bool _blurEverSynced: false
-  property int _blurSeq: 0
-  readonly property bool _wantsLiveBackdropBlur: hostReady && notificationBackdropBlur && _activeBlurBackdrops.length > 0
-  property bool _shortcutsEverSynced: false
-  property int _shortcutSeq: 0
-
-  onHostReadyChanged: {
-    if (!hostReady) return
-    syncBackdropBlurRule()
-    syncNotificationShortcuts()
-  }
-  onNotificationBackdropBlurChanged: syncBackdropBlurRule()
-  onNotificationShortcutsEnabledChanged: syncNotificationShortcuts()
+  readonly property var notificationService: notificationInbox.activeService
+  readonly property bool islandDnd: notificationInbox.doNotDisturb
+  readonly property int islandInboxCount: notificationInbox.count
+  readonly property int islandUnseenCount: notificationInbox.unseenCount
+  readonly property bool islandHasCriticalUnseen: notificationInbox.hasCriticalUnseen
 
   function setNotificationBackdropBlur(enabled) {
-    var next = !!enabled
+    let next = !!enabled
     _backdropBlurOverride = next
     if (root.shell && typeof root.shell.mutateShellConfig === "function") {
       root.shell.mutateShellConfig(function(config) {
@@ -2366,492 +2334,53 @@ Item {
         config.bar.notificationBackdropBlur = next
       })
     }
-    syncBackdropBlurRule()
   }
 
   function toggleNotificationBackdropBlur() {
     setNotificationBackdropBlur(!notificationBackdropBlur)
   }
 
-  function setBackdropBlurActive(win, active) {
-    var next = _activeBlurBackdrops.filter(function(w) { return w !== win })
-    if (active) next.push(win)
-    if (next.length === _activeBlurBackdrops.length) return
-    _activeBlurBackdrops = next
-    syncBackdropBlurRule()
-  }
-
-  readonly property string _blurLockPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-blur.lock"
-  readonly property string _blurSeqPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-blur.seq"
-
-  function _nextBlurSeq() {
-    _blurSeq += 1
-    return String(Date.now()) + String(10000 + (_blurSeq % 90000))
-  }
-
-  // Elevate Hyprland's blur to lush 3-pass frosted glass ONLY while the
-  // notification backdrop is mapped with blur enabled, and cleanly restore the
-  // user's exact previous blur settings when it closes or the bar unloads.
-  function _runBackdropBlurSync(want) {
-    Util.execArgv(["bash", "-c",
-      "lock=$1; seqfile=$2; seq=$3; want=$4\n" +
-      "exec 9>\"$lock\" 2>/dev/null && flock -x 9 || true\n" +
-      "prev=$(cat \"$seqfile\" 2>/dev/null || echo 0)\n" +
-      "if [[ $prev =~ ^[0-9]+$ && $seq =~ ^[0-9]+$ ]] && (( 10#$seq < 10#$prev )); then exit 0; fi\n" +
-      "printf '%s\\n' \"$seq\" >\"$seqfile\"\n" +
-      "if [[ $want == 1 ]]; then\n" +
-      "  hyprctl eval '" +
-      "local keys = {\"enabled\",\"size\",\"passes\",\"vibrancy\",\"brightness\",\"noise\",\"new_optimizations\",\"xray\"}; " +
-      "if not _G._dicey_saved_blur then " +
-      "  local s = {}; for _, k in ipairs(keys) do s[k] = hl.get_config(\"decoration:blur:\" .. k) end; _G._dicey_saved_blur = s " +
-      "end; " +
-      "local s = _G._dicey_saved_blur; " +
-      "hl.config({ decoration = { blur = { " +
-      "  enabled = true, " +
-      "  size = math.max(s.size or 0, 10), " +
-      "  passes = math.max(s.passes or 0, 3), " +
-      "  vibrancy = math.max(s.vibrancy or 0, 0.22), " +
-      "  brightness = math.min(s.brightness or 1.0, 0.84), " +
-      "  noise = math.max(s.noise or 0, 0.015), " +
-      "  new_optimizations = true, " +
-      "  xray = false " +
-      "} } }); " +
-      "if not _G._dicey_blur_rule then " +
-      "  _G._dicey_blur_rule = true; " +
-      "  hl.layer_rule({ match = { namespace = \"^dicey-bar-notification-backdrop$\" }, blur = true, ignore_alpha = 0.01 }) " +
-      "end' >/dev/null 2>&1 || true\n" +
-      "else\n" +
-      "  hyprctl eval 'local s = _G._dicey_saved_blur; if s then _G._dicey_saved_blur = nil; hl.config({ decoration = { blur = s } }) end' >/dev/null 2>&1 || true\n" +
-      "fi\n",
-      "dicey-notif-blur-sync",
-      _blurLockPath,
-      _blurSeqPath,
-      _nextBlurSeq(),
-      want ? "1" : "0"])
-  }
-
-  function syncBackdropBlurRule() {
-    if (!hostReady) return
-    if (_wantsLiveBackdropBlur) {
-      if (_backdropBlurRuleApplied) return
-      _blurEverSynced = true
-      _backdropBlurRuleApplied = true
-      _runBackdropBlurSync(true)
-    } else if (_blurEverSynced) {
-      _blurEverSynced = false
-      _backdropBlurRuleApplied = false
-      _runBackdropBlurSync(false)
-    }
-  }
-
-  function releaseBackdropBlur() {
-    if (!_blurEverSynced) return
-    _blurEverSynced = false
-    _backdropBlurRuleApplied = false
-    _runBackdropBlurSync(false)
-  }
-
-  readonly property string _shortcutLockPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-shortcuts.lock"
-  readonly property string _shortcutSeqPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-shortcuts.seq"
-
-  function _nextShortcutSeq() {
-    _shortcutSeq += 1
-    return String(Date.now()) + String(10000 + (_shortcutSeq % 90000))
-  }
-
-  // Register or release collision-free SUPER+N (visible in Omarchy's SUPER+K
-  // keybindings menu) and 4-finger swipe UP live in Hyprland without editing
-  // user config files. Deferred until hostReady so notificationShortcuts:false
-  // is honored; detached scripts serialize on one flock and drop stale ops via
-  // a monotonic sequence so teardown/opt-out can never race with registration.
-  function _runNotificationShortcutSync(want) {
-    Util.execArgv(["bash", "-c",
-      "lock=$1; seqfile=$2; seq=$3; want=$4\n" +
-      "exec 9>\"$lock\" 2>/dev/null && flock -x 9 || true\n" +
-      "prev=$(cat \"$seqfile\" 2>/dev/null || echo 0)\n" +
-      "if [[ $prev =~ ^[0-9]+$ && $seq =~ ^[0-9]+$ ]] && (( 10#$seq < 10#$prev )); then exit 0; fi\n" +
-      "printf '%s\\n' \"$seq\" >\"$seqfile\"\n" +
-      "if [[ $want == 1 ]]; then\n" +
-      "  has_super_n=$(hyprctl binds 2>/dev/null | awk '\n" +
-      "    /^bind/ { if (m == 64 && tolower(k) == \"n\") found=1; m=\"\"; k=\"\"; next }\n" +
-      "    /^\\tmodmask: / { m=$2 }\n" +
-      "    /^\\tkey: / { k=$NF }\n" +
-      "    END { if (m == 64 && tolower(k) == \"n\") found=1; print found ? 1 : 0 }\n" +
-      "  ')\n" +
-      "  if [[ $has_super_n == 0 ]]; then\n" +
-      "    bind_out=$(hyprctl eval 'if not _G._dicey_notif_bind then hl.bind(\"SUPER + N\", hl.dsp.global(\"dicey:notifications.toggle\"), { description = \"Toggle notification waterfall\" }) end' 2>&1 || true)\n" +
-      "    if [[ $bind_out == \"ok\" ]]; then\n" +
-      "      hyprctl eval '_G._dicey_notif_bind = true' >/dev/null 2>&1 || true\n" +
-      "    fi\n" +
-      "  fi\n" +
-      "  gesture_out=$(hyprctl eval 'if not _G._dicey_notif_gesture then hl.gesture({ fingers = 4, direction = \"up\", action = function() hl.dispatch(hl.dsp.global(\"dicey:notifications.toggle\")) end }) end' 2>&1 || true)\n" +
-      "  if [[ $gesture_out == \"ok\" ]]; then\n" +
-      "    hyprctl eval '_G._dicey_notif_gesture = true' >/dev/null 2>&1 || true\n" +
-      "  fi\n" +
-      "else\n" +
-      "  hyprctl eval 'if _G._dicey_notif_bind then _G._dicey_notif_bind = nil; pcall(hl.unbind, \"SUPER + N\") end; if _G._dicey_notif_gesture then _G._dicey_notif_gesture = nil; pcall(hl.gesture, { fingers = 4, direction = \"up\", action = \"unset\" }) end' >/dev/null 2>&1 || true\n" +
-      "fi\n",
-      "dicey-notif-shortcuts-sync",
-      _shortcutLockPath,
-      _shortcutSeqPath,
-      _nextShortcutSeq(),
-      want ? "1" : "0"])
-  }
-
-  function syncNotificationShortcuts() {
-    if (!hostReady) return
-    if (notificationShortcutsEnabled) {
-      _shortcutsEverSynced = true
-      _runNotificationShortcutSync(true)
-    } else if (_shortcutsEverSynced) {
-      _shortcutsEverSynced = false
-      _runNotificationShortcutSync(false)
-    }
-  }
-
-  function releaseNotificationShortcuts() {
-    if (!_shortcutsEverSynced) return
-    _shortcutsEverSynced = false
-    _runNotificationShortcutSync(false)
-  }
-
-  Connections {
-    target: Hyprland
-    function onRawEvent(event) {
-      if (event && event.name === "configreloaded") {
-        root._backdropBlurRuleApplied = false
-        root._blurEverSynced = false
-        root.syncBackdropBlurRule()
-        root.syncNotificationShortcuts()
-      }
-    }
-  }
-
-  Component.onDestruction: {
-    releaseNotificationShortcuts()
-    releaseBackdropBlur()
-  }
-
-  // Collision-free Hyprland GlobalShortcut for 4-finger swipe UP or SUPER+N.
-  // qmllint disable unresolved-type required
-  GlobalShortcut {
-    appid: "dicey"
-    name: "notifications.toggle"
-    description: "Toggle Dicey Bar notification waterfall"
-    onPressed: root.toggleNotificationPanel("gesture", null)
-  }
-  // qmllint enable unresolved-type required
-
-  Notifications.NotificationService {
-    id: notificationServiceItem
-    bar: root
-    onArrived: function(entry) { root.onLocalNotificationArrived(entry) }
-    onSilentArrived: function(entry) { root.onLocalNotificationSilentArrived(entry) }
-    onParked: function(key) { root.onLocalNotificationParked(key) }
-    onClosed: function(key) { root.onLocalNotificationClosed(key) }
-    onToggleWaterfallRequested: function(source) { root.toggleNotificationPanel(source, null) }
-    onServerActiveChanged: {
-      // Switching feed source resets snapshot tracking and drops stale keys.
-      root.islandSeen = null
-      root.islandActivateKey = ""
-      root.islandInbox = []
-      root.islandSeenKeys = ({})
-      if (root.islandItem || root.islandPanelMode) root.closeIsland()
-    }
-  }
-
-  onIslandEnabledChanged: {
-    islandSeen = null
-    islandActivateKey = ""
-    if (!islandEnabled) {
-      islandInbox = []
-      islandSeenKeys = ({})
-      closeIsland()
-    }
-  }
-
-  function markInboxSeen(rows) {
-    var next = {}
-    for (var k in islandSeenKeys) next[k] = islandSeenKeys[k]
-    var list = rows || islandInbox || []
-    for (var i = 0; i < list.length; i++) {
-      if (list[i] && list[i].key) next[list[i].key] = true
-    }
-    islandSeenKeys = next
-  }
-
-  function markKeyUnseen(key) {
-    if (!key || !islandSeenKeys[key]) return
-    var next = {}
-    for (var k in islandSeenKeys) {
-      if (k !== key) next[k] = islandSeenKeys[k]
-    }
-    islandSeenKeys = next
-  }
-
-  function syncIslandPause() {
-    notificationServiceItem.setPaused(islandHovered.length > 0 || islandExpanded || islandPanelMode)
-  }
-
-  function setIslandExpanded(expanded) {
-    var next = !!expanded && (
-      (islandItem !== null && (islandStack || []).length > 1)
-      || (islandPanelMode && (islandStack || []).length >= 1)
-    )
-    if (next === islandExpanded) return
-    islandExpanded = next
-    if (next) markInboxSeen(islandStack)
-    syncIslandPause()
-    if (next) {
-      islandHold.stop()
-    } else if (islandHovered.length === 0 && islandItem && !islandPanelMode) {
-      islandHold.interval = 1500
-      islandHold.restart()
-    }
-  }
-
-  function onLocalNotificationArrived(entry) {
-    if (!islandEnabled) return
-    var parsed = IslandModel.row(entry)
-    if (!parsed) return
-    markKeyUnseen(parsed.key)
-    if (!IslandModel.isEphemeral(parsed)) {
-      islandInbox = IslandModel.stacked(islandInbox, [parsed])
-    }
-    var base = islandInbox.length > 0 ? islandInbox : islandStack
-    openIsland([parsed], base)
-  }
-
-  function onLocalNotificationSilentArrived(entry) {
-    if (!islandEnabled) return
-    var parsed = IslandModel.row(entry)
-    if (!parsed || IslandModel.isEphemeral(parsed)) return
-    islandInbox = IslandModel.stacked(islandInbox, [parsed])
-    // Restored rows older than MAX_AGE_SECONDS start seen (quiet meniscus);
-    // fresh DND/silenced arrivals start unseen (vivid meniscus).
-    var now = Date.now() / 1000
-    if (parsed.ts > 0 && now - parsed.ts > IslandModel.MAX_AGE_SECONDS) {
-      markInboxSeen([parsed])
-    } else {
-      markKeyUnseen(parsed.key)
-    }
-    if (islandExpanded || islandPanelMode) {
-      updateIslandStack(islandInbox.slice())
-    }
-  }
-
-  function onLocalNotificationParked(key) {
-    if (!key) return
-    if (islandExpanded || islandPanelMode || islandHovered.length > 0) return
-    if (islandItem && islandItem.key === key && !islandHold.running) {
-      closeIsland()
-    }
-  }
-
-  function onLocalNotificationClosed(key) {
-    if (!key) return
-    var nextInbox = IslandModel.removeKey(islandInbox, key)
-    if (nextInbox.length !== islandInbox.length) islandInbox = nextInbox
-    if (!islandItem && !islandPanelMode) return
-    var kept = IslandModel.removeKey(islandStack, key)
-    if (kept.length !== islandStack.length) updateIslandStack(kept)
-  }
-
-  // Both feeds can remove the lead card or reduce an expanded stack to one.
-  function updateIslandStack(rows) {
-    if (!rows.length) {
-      if (islandPanelMode) {
-        islandStack = []
-        islandItem = null
-        islandExpanded = false
-        syncIslandPause()
-        return
-      }
-      closeIsland()
-      return
-    }
-    var headChanged = !islandItem || rows[0].key !== islandItem.key
-      || IslandModel.revisionOf(rows[0]) !== IslandModel.revisionOf(islandItem)
-    islandStack = rows
-    islandItem = rows[0]
-    if (islandPanelMode) {
-      if (!islandExpanded) setIslandExpanded(true)
-      else markInboxSeen(rows)
-    } else if (rows.length === 1) {
-      setIslandExpanded(false)
-    }
-    if (headChanged) islandSerial++
-  }
-
-  // `text` is null when the snapshot could not be read: keep what was seen,
-  // so the next good read does not treat recent rows as new again.
-  function readNotificationSnapshot(text) {
-    var activate = islandActivateKey
-    var hostCount = islandHostCount
-    islandActivateKey = ""
-    islandHostCount = -1
-    if (text === null || notificationServiceItem.serverActive) return
-    var rows = IslandModel.parseLive(text)
-    // invokeLast targets whichever toast is newest on screen when it runs.
-    // The snapshot omits transient toasts and still lists held or leaving
-    // ones, so ask only when it agrees with the host's own toast count and
-    // its newest row is the island's; otherwise the click just closes.
-    if (IslandModel.mayActivate(rows, activate, hostCount))
-      Util.execArgv(["omarchy-shell", "notifications", "invokeLast"])
-    var result = IslandModel.arrivals(islandSeen, rows, Date.now() / 1000)
-    islandSeen = result.seen
-    islandInbox = rows.slice().reverse()
-    var kept = IslandModel.reconcileStack(islandStack, rows)
-    if (result.show) openIsland(result.fresh, kept)
-    else if (islandItem || islandPanelMode) updateIslandStack(kept)
-  }
-
-  // The newest fresh row leads, even when an existing key is replaced.
-  function openIsland(fresh, kept) {
-    if (!islandItem && !islandPanelMode) {
-      var screenName = focusedScreenName()
-      if (!screenName && Quickshell.screens.length) screenName = String(Quickshell.screens[0].name || "")
-      islandScreen = screenName
-    }
-    updateIslandStack(IslandModel.stacked(kept || islandStack, fresh))
-    if (!islandExpanded && !islandPanelMode) {
-      islandHold.interval = IslandModel.holdMs(islandItem.urgency)
-      islandHold.restart()
-    }
-  }
-
   function openNotificationPanel(source, targetScreen) {
-    if (!islandEnabled || barHidden || vertical) return
-    var screenName = targetScreen && targetScreen.name
-      ? String(targetScreen.name)
-      : focusedScreenName()
-    if (!screenName && Quickshell.screens.length) screenName = String(Quickshell.screens[0].name || "")
-    if (!screenName) return
-    islandHold.stop()
-    islandScreen = screenName
-    var rows = islandInbox.slice()
-    islandStack = rows
-    islandItem = rows.length ? rows[0] : null
-    islandExpanded = rows.length > 0
-    islandPanelMode = true
-    markInboxSeen(rows)
-    syncIslandPause()
-    islandSerial++
+    notificationController.openPanel(source, targetScreen, 0, 0, 0)
   }
 
   function toggleNotificationPanel(source, targetScreen) {
-    if (!islandEnabled || barHidden || vertical) return
-    if (islandPanelMode || islandExpanded) {
-      islandCloseSerial++
-      return
-    }
-    openNotificationPanel(source, targetScreen)
-  }
-
-  function finishClosePanel() {
-    closeIsland()
-  }
-
-  function closeIsland() {
-    islandHold.stop()
-    islandPanelMode = false
-    islandExpanded = false
-    islandItem = null
-    islandStack = []
-    syncIslandPause()
-  }
-
-  function dismissIsland(key, keepOpen) {
-    if (!key || !IslandModel.hasKey(islandStack, key)) return
-    if (!keepOpen) {
-      islandInbox = IslandModel.removeKey(islandInbox, key)
-      closeIsland()
-    }
-    // The local daemon emits closed(key). In snapshot mode hide only our card.
-    if (notificationServiceItem.serverActive) notificationServiceItem.dismiss(key)
-    else if (keepOpen) onLocalNotificationClosed(key)
-  }
-
-  function dismissGroup(keys) {
-    if (!Array.isArray(keys) || keys.length === 0) return
-    if (notificationServiceItem.serverActive) {
-      notificationServiceItem.dismissKeys(keys)
-    } else {
-      islandInbox = IslandModel.removeKeys(islandInbox, keys)
-      updateIslandStack(IslandModel.removeKeys(islandStack, keys))
-    }
-  }
-
-  function clearAllNotifications() {
-    islandInbox = []
-    islandSeenKeys = ({})
-    if (notificationServiceItem.serverActive) {
-      notificationServiceItem.clearAll()
-    }
-    if (islandPanelMode || islandExpanded) {
-      islandCloseSerial++
-    } else {
-      closeIsland()
-    }
+    notificationController.togglePanel(source, targetScreen)
   }
 
   function toggleDnd() {
-    if (notificationService) {
-      notificationService.setDoNotDisturb(!notificationService.doNotDisturb)
+    notificationInbox.toggleDnd()
+  }
+
+  onIslandEnabledChanged: {
+    if (!islandEnabled) {
+      notificationInbox.reset()
+      notificationController.cancelImmediately()
     }
   }
 
-  function activateIsland(key) {
-    if (!key || !IslandModel.hasKey(islandStack, key)) return
-    islandInbox = IslandModel.removeKey(islandInbox, key)
-    closeIsland()
-    if (notificationServiceItem.serverActive) {
-      notificationServiceItem.activate(key)
-      return
-    }
-    if (islandCount.running) return
-    islandActivateKey = key
-    islandHostCount = -1
-    islandCount.running = true
+  Notifications.NotificationInbox {
+    id: notificationInbox
+    bar: root
+    onFreshArrived: function(items) { notificationController.receiveNotifications(items) }
+    onParked: function(key) { notificationController.onRowParked(key) }
+    onRowClosed: function(key) { notificationController.onRowClosed(key) }
+    onSnapshotReconciled: function(liveRows) { notificationController.onSnapshotReconciled(liveRows) }
+    onToggleRequested: function(source) { notificationController.togglePanel(source, null) }
+    onFeedReset: notificationController.cancelImmediately()
   }
 
-  Process {
-    id: islandCount
-    command: ["omarchy-shell", "notifications", "count"]
-    stdout: StdioCollector { id: islandCountOutput }
-    onExited: function(code) {
-      var out = String(islandCountOutput.text || "").trim()
-      root.islandHostCount = code === 0 && /^[0-9]{1,4}$/.test(out) ? Number(out) : -1
-      notificationSnapshot.reload()
-    }
+  Notifications.NotificationController {
+    id: notificationController
+    bar: root
+    inbox: notificationInbox
   }
 
-  function setIslandHovered(window, hovered) {
-    var next = islandHovered.filter(function(other) { return other !== window })
-    if (hovered) next.push(window)
-    islandHovered = next
-    syncIslandPause()
-    // Leaving the pill gives a short grace before it closes.
-    if (!hovered && next.length === 0 && !islandExpanded && islandItem && !islandHold.running) {
-      islandHold.interval = 1500
-      islandHold.restart()
-    }
-  }
-
-  Timer {
-    id: islandHold
-    onTriggered: if (root.islandHovered.length === 0 && !root.islandExpanded) root.closeIsland()
-  }
-
-  FileView {
-    id: notificationSnapshot
-    path: root.islandEnabled && !notificationServiceItem.serverActive
-      ? root.stateHome + "/omarchy/notifications/live.json" : ""
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.readNotificationSnapshot(text())
-    onLoadFailed: root.readNotificationSnapshot(null)
+  Notifications.NotificationPlatform {
+    id: notificationPlatform
+    bar: root
+    blurLeaseWanted: notificationController.panelMounted && root.notificationBackdropBlur
+    onToggleRequested: function(source) { notificationController.togglePanel(source, null) }
   }
 
   // Workspaces: Dicey Bar's own switcher takes over `omarchy.workspaces`.

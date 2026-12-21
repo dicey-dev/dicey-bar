@@ -221,8 +221,9 @@ function groupIdFor(item) {
 
 // Build flat, equi-width waterfall entries. Groups with >= GROUP_THRESHOLD
 // items render as a single stacked card when collapsed and unfold into
-// individual full-width cards when expanded (with only the lead card carrying
-// a subtle inline fold control).
+// individual full-width cards when expanded. The lead slot retains its stable
+// `"group:" + id` identity across expand/collapse so ListView never recreates
+// card #0 during group transitions.
 function displayEntries(stack, expandedGroups, bottom) {
   if (!Array.isArray(stack) || stack.length === 0) return []
   var expanded = expandedGroups && typeof expandedGroups === "object" ? expandedGroups : {}
@@ -247,18 +248,21 @@ function displayEntries(stack, expandedGroups, bottom) {
       out.push({
         kind: "group",
         id: "group:" + id,
+        itemKey: members[0].key,
         groupId: id,
         item: members[0],
         items: members,
         groupCount: members.length,
         groupExpanded: false,
-        isGroupLead: true
+        isGroupLead: true,
+        groupMemberIndex: 0
       })
     } else if (members.length >= GROUP_THRESHOLD) {
       for (var m = 0; m < members.length; m++) {
         out.push({
           kind: "card",
-          id: members[m].key,
+          id: m === 0 ? ("group:" + id) : ("card:" + members[m].key),
+          itemKey: members[m].key,
           groupId: id,
           item: members[m],
           items: members,
@@ -271,7 +275,8 @@ function displayEntries(stack, expandedGroups, bottom) {
     } else {
       out.push({
         kind: "card",
-        id: members[0].key,
+        id: "card:" + members[0].key,
+        itemKey: members[0].key,
         groupId: id,
         item: members[0],
         items: members,
@@ -283,6 +288,75 @@ function displayEntries(stack, expandedGroups, bottom) {
     }
   }
   return bottom ? out.reverse() : out
+}
+
+// Intra-group spacing is tighter than inter-group spacing so expanded members
+// visually belong together without needing a heavy nested box.
+function gapAfter(entry, nextEntry, intraGap, interGap) {
+  if (!entry || !nextEntry) return 0
+  if (entry.groupExpanded && nextEntry.groupExpanded && entry.groupId && entry.groupId === nextEntry.groupId)
+    return intraGap
+  return interGap
+}
+
+// Master reversible timeline helpers (linear p in [0, 1] -> per-track eased progress).
+function clamp01(v) {
+  var n = number(v, 0)
+  return n < 0 ? 0 : (n > 1 ? 1 : n)
+}
+
+function segment(p, start, end) {
+  if (end <= start) return p >= end ? 1 : 0
+  return clamp01((p - start) / (end - start))
+}
+
+function easeOutCubic(t) {
+  var c = clamp01(t)
+  return 1 - Math.pow(1 - c, 3)
+}
+
+function anchorProgress(p) {
+  return easeOutCubic(segment(p, 0.0, 0.65))
+}
+
+function backdropProgress(p) {
+  return easeOutCubic(segment(p, 0.0, 0.55))
+}
+
+function dockProgress(p) {
+  return easeOutCubic(segment(p, 0.68, 1.0))
+}
+
+function cardProgress(p, visibleRank) {
+  var rank = Math.max(0, Math.min(Math.round(number(visibleRank, 0)), 5))
+  var delay = rank * 0.065
+  return easeOutCubic(segment(p, 0.12 + delay, 0.64 + delay))
+}
+
+function clockContentOpacity(p) {
+  return 1 - easeOutCubic(segment(p, 0.0, 0.32))
+}
+
+function meniscusOpacity(p) {
+  return 1 - easeOutCubic(segment(p, 0.0, 0.25))
+}
+
+// Resolve stable keyboard focus identity across group collapse or card removal.
+function resolveFocusId(entries, currentId, fallbackIndex, collapsedGroupId) {
+  if (!Array.isArray(entries) || entries.length === 0) return ""
+  if (currentId) {
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].id === currentId) return currentId
+    }
+  }
+  if (collapsedGroupId) {
+    var leadId = "group:" + collapsedGroupId
+    for (var g = 0; g < entries.length; g++) {
+      if (entries[g].id === leadId) return leadId
+    }
+  }
+  var idx = Math.max(0, Math.min(entries.length - 1, Math.round(number(fallbackIndex, 0))))
+  return entries[idx].id
 }
 
 function unseenCount(stack, seenKeys) {

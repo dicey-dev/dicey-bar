@@ -4,8 +4,8 @@ import qs.Commons
 import qs.Commons as Commons
 import "NotificationIslandModel.js" as IslandModel
 
-// Shared themed notification card body used by both the morphing lead card
-// and the equi-width cascading waterfall cards. Every text element renders PlainText.
+// Shared themed notification card content used by both passive toasts and the
+// uniform-thickness waterfall center. Every text element renders Text.PlainText.
 Item {
   id: root
 
@@ -17,6 +17,7 @@ Item {
   property int groupCount: 1
   property bool groupExpanded: false
   property bool isGroupLead: false
+  property int groupMemberIndex: 0
   property bool showDismiss: false
 
   signal groupToggleClicked()
@@ -24,9 +25,17 @@ Item {
 
   readonly property bool critical: !!(item && item.urgency === IslandModel.CRITICAL)
   readonly property color accentTone: critical ? Commons.Color.urgent : Commons.Color.accent
-  readonly property int iconBoxSize: compact ? Style.space(34) : Style.space(40)
-  readonly property int iconGlyphSize: compact ? Style.space(20) : Style.space(24)
-  readonly property bool showGroupPill: groupCount >= IslandModel.GROUP_THRESHOLD && isGroupLead
+  readonly property int iconBoxSize: compact ? Style.space(34) : Style.space(38)
+  readonly property int iconGlyphSize: compact ? Style.space(20) : Style.space(22)
+  // Every member of a multi-item group carries an explicit expand/collapse pill
+  // so an expanded group can always be collapsed even when the lead scrolled away.
+  readonly property bool showGroupPill: expandedMode && groupCount >= IslandModel.GROUP_THRESHOLD
+  readonly property string groupPillLabel: {
+    if (!showGroupPill) return ""
+    if (!groupExpanded) return compact ? String(groupCount) : (groupCount + " messages")
+    if (isGroupLead) return compact ? "Collapse" : ("Collapse " + groupCount)
+    return (groupMemberIndex + 1) + " of " + groupCount
+  }
 
   implicitHeight: Math.max(iconWell.height, textColumn.implicitHeight)
 
@@ -37,14 +46,18 @@ Item {
     radius: Style.space(10)
     anchors.left: parent.left
     anchors.verticalCenter: parent.verticalCenter
-    color: Qt.rgba(root.accentTone.r, root.accentTone.g, root.accentTone.b, root.critical ? 0.16 : 0.10)
-    border.width: 1
-    border.color: Qt.rgba(root.accentTone.r, root.accentTone.g, root.accentTone.b, root.critical ? 0.42 : 0.24)
+    color: root.critical
+      ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+      : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.06)
+    border.width: root.critical ? 1 : 0
+    border.color: root.critical
+      ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.36)
+      : "transparent"
 
     readonly property string source: {
-      var names = IslandModel.iconNames(root.item)
-      for (var i = 0; i < names.length; i++) {
-        var path = Quickshell.iconPath(names[i], true)
+      let names = IslandModel.iconNames(root.item)
+      for (let i = 0; i < names.length; i++) {
+        let path = Quickshell.iconPath(names[i], true)
         if (path) return path
       }
       return ""
@@ -70,7 +83,9 @@ Item {
       textFormat: Text.PlainText
       // Nerd Font bell; the bar font is the Omarchy monospace Nerd Font.
       text: "\u{f009a}"
-      color: root.critical ? Commons.Color.urgent : root.bar.foreground
+      color: root.critical
+        ? Commons.Color.urgent
+        : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.78)
       font.family: root.bar.fontFamily
       font.pixelSize: root.compact ? Style.font.subtitle : Style.font.title
     }
@@ -88,20 +103,22 @@ Item {
       width: parent.width
       height: Math.max(senderText.implicitHeight, rightMetaRow.implicitHeight)
 
+      // Reserve vivid dot strictly for urgent notifications so ordinary cards stay calm.
       Rectangle {
         id: senderDot
-        width: Style.space(5)
-        height: width
-        radius: width / 2
+        visible: root.critical
+        width: visible ? Style.space(5) : 0
+        height: Style.space(5)
+        radius: height / 2
         anchors.left: parent.left
         anchors.verticalCenter: senderText.verticalCenter
-        color: root.accentTone
+        color: Commons.Color.urgent
       }
 
       Text {
         id: senderText
-        anchors.left: senderDot.right
-        anchors.leftMargin: Style.space(6)
+        anchors.left: root.critical ? senderDot.right : parent.left
+        anchors.leftMargin: root.critical ? Style.space(6) : 0
         anchors.right: rightMetaRow.left
         anchors.rightMargin: Style.space(8)
         anchors.verticalCenter: parent.verticalCenter
@@ -109,10 +126,10 @@ Item {
         text: IslandModel.senderLabel(root.item)
         color: root.critical
           ? Commons.Color.urgent
-          : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.72)
+          : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.62)
         font.family: root.bar.fontFamily
         font.pixelSize: Style.font.caption
-        font.bold: true
+        font.bold: root.critical
         elide: Text.ElideRight
         maximumLineCount: 1
       }
@@ -123,42 +140,69 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         spacing: Style.space(6)
 
-        // Minimal inline group expand/fold toggle on the group's lead card only.
-        Rectangle {
-          id: groupPill
+        // Explicit group expand / collapse control on every group member.
+        Item {
+          id: groupPillHit
+          objectName: "groupToggleBtn"
           visible: root.showGroupPill
           anchors.verticalCenter: parent.verticalCenter
-          width: groupPillRow.implicitWidth + Style.space(12)
-          height: Math.max(Style.space(18), groupPillRow.implicitHeight + Style.space(4))
-          radius: height / 2
-          color: groupPillHover.containsMouse
-            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
-            : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.12)
-          border.width: 1
-          border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.36)
+          width: groupPill.width
+          height: Math.max(Style.space(28), groupPill.height)
 
-          Row {
-            id: groupPillRow
+          Rectangle {
+            id: groupPill
             anchors.centerIn: parent
-            spacing: Style.space(3)
+            width: groupPillRow.implicitWidth + Style.space(12)
+            height: Math.max(Style.space(20), groupPillRow.implicitHeight + Style.space(4))
+            radius: height / 2
+            readonly property bool strong: !root.groupExpanded || root.isGroupLead
+            color: groupPillHover.containsMouse
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
+              : (strong
+                  ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.13)
+                  : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08))
+            border.width: 1
+            border.color: groupPillHover.containsMouse || strong
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.34)
+              : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.14)
 
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: String(root.groupCount)
-              color: Commons.Color.accent
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
-            }
+            Behavior on color { ColorAnimation { duration: Style.duration(110) } }
 
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: root.groupExpanded ? "\u{f0143}" : "\u{f0140}"
-              color: Commons.Color.accent
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
+            Row {
+              id: groupPillRow
+              anchors.centerIn: parent
+              spacing: Style.space(4)
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.groupPillLabel
+                color: groupPill.strong || groupPillHover.containsMouse
+                  ? Commons.Color.accent
+                  : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.72)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: groupPill.strong
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "\u{f0140}"
+                color: groupPill.strong || groupPillHover.containsMouse
+                  ? Commons.Color.accent
+                  : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.68)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                rotation: root.groupExpanded ? 180 : 0
+                Behavior on rotation {
+                  NumberAnimation {
+                    duration: Style.duration(180)
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Style.easeOut
+                  }
+                }
+              }
             }
           }
 
@@ -182,39 +226,52 @@ Item {
           text: IslandModel.ageLabel(root.item ? root.item.ts : 0, root.nowSeconds)
           color: root.critical
             ? Commons.Color.urgent
-            : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.58)
+            : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.54)
           font.family: root.bar.fontFamily
           font.pixelSize: Style.font.caption
         }
 
-        Rectangle {
-          id: dismissBtn
-          visible: root.expandedMode && root.showDismiss
+        // Reserved dismiss slot: stays in layout in expandedMode so hovering a
+        // card never shifts the timestamp or group pill horizontally.
+        Item {
+          id: dismissSlot
+          visible: root.expandedMode
           anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(18)
-          height: Style.space(18)
-          radius: Style.space(4)
-          color: dismissHover.containsMouse
-            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
-            : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
+          width: Style.space(22)
+          height: Style.space(28)
 
-          Text {
+          Rectangle {
+            id: dismissBtn
+            objectName: "cardDismissBtn"
             anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: "\u00d7"
+            width: Style.space(20)
+            height: Style.space(20)
+            radius: Style.space(5)
+            opacity: root.showDismiss ? 1 : 0
             color: dismissHover.containsMouse
-              ? Commons.Color.urgent
-              : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.72)
-            font.family: root.bar.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            font.bold: true
+              ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
+              : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
+            Behavior on opacity { NumberAnimation { duration: Style.duration(110) } }
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\u00d7"
+              color: dismissHover.containsMouse
+                ? Commons.Color.urgent
+                : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.78)
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
           }
 
           MouseArea {
             id: dismissHover
             anchors.fill: parent
+            enabled: root.expandedMode && root.showDismiss
             hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: function(mouse) {
               mouse.accepted = true
               root.dismissClicked()
@@ -243,7 +300,7 @@ Item {
       visible: text !== ""
       textFormat: Text.PlainText
       text: IslandModel.detail(root.item)
-      color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.84)
+      color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.78)
       font.family: root.bar.fontFamily
       font.pixelSize: Style.font.body
       wrapMode: Text.Wrap
