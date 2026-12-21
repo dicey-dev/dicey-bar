@@ -1008,6 +1008,53 @@ Item {
             compare(mockInbox.rows.length, 2)
             compare(ctrl.entryCount, 1)
             compare(ctrl.displayEntries[0].groupCount, 2)
+            // Honest collapsed stack depth: 2 items -> 1 peek lip (2 cards),
+            // 3 items -> 2 peek lips (3 cards), 4+ items -> 2 lips + overflow dots;
+            // AND expanding a group above a multi-line card keeps exact inter-group gap!
+            Style.reduceMotion = false
+            var stackTestRows = [
+                item("st2a", "Zen", "Two A", "Confirm access", 1, { groupKey: "zen2" }),
+                item("st2b", "Zen", "Two B", "Confirm access", 1, { groupKey: "zen2" }),
+                item("st3a", "Slack", "Three A", "Ping 1", 1, { groupKey: "slack3" }),
+                item("st3b", "Slack", "Three B", "Ping 2", 1, { groupKey: "slack3" }),
+                item("st3c", "Slack", "Three C", "Ping 3", 1, { groupKey: "slack3" }),
+                item("st5a", "T3 Code", "Five A", "Done 1", 1, { groupKey: "t3five" }),
+                item("st5b", "T3 Code", "Five B", "Done 2", 1, { groupKey: "t3five" }),
+                item("st5c", "T3 Code", "Five C", "Done 3", 1, { groupKey: "t3five" }),
+                item("st5d", "T3 Code", "Five D", "Done 4", 1, { groupKey: "t3five" }),
+                item("st5e", "T3 Code", "Five E", "Done 5", 1, { groupKey: "t3five" }),
+                item("stLongA", "Chrome", "Long group", "Line one.\nLine two.\nLine three.\nLine four.", 1, { groupKey: "chromeLong" }),
+                item("stLongB", "Chrome", "Long group 2", "Second item", 1, { groupKey: "chromeLong" })
+            ]
+            mockInbox.rows = stackTestRows
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(460)
+            var stFlick = findChildByProp(island, "objectName", "waterfallFlick")
+            var stDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
+            stDels.sort(function(a, b) { return a.index - b.index })
+            compare(stDels.length, 4)
+            // 2-item group: 1 peek lip (2 cards total), no overflow dots.
+            compare(stDels[0].peekLipCount, 1)
+            verify(!stDels[0].hasGroupOverflow)
+            // 3-item group: 2 peek lips (3 cards total), no overflow dots.
+            compare(stDels[1].peekLipCount, 2)
+            verify(!stDels[1].hasGroupOverflow)
+            // 5-item group: 2 peek lips (3 cards total) + overflow dots.
+            compare(stDels[2].peekLipCount, 2)
+            verify(stDels[2].hasGroupOverflow)
+            var ovDots = findChildByProp(stDels[2], "objectName", "groupOverflowIndicator")
+            verify(ovDots !== null && ovDots.visible)
+
+            // Expand 2-item group above remaining groups: every delegate seam stays
+            // exact (next.y === prev.y + prev.height) with zero overlap!
+            ctrl.expandGroup("zen2")
+            wait(300)
+            var expDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
+            expDels.sort(function(a, b) { return a.index - b.index })
+            compare(expDels.length, 5)
+            for (var si = 0; si + 1 < expDels.length; si++) {
+                compare(Math.round(expDels[si + 1].y), Math.round(expDels[si].y + expDels[si].height))
+            }
             ctrl.requestClose("escape")
             wait(420)
             Style.reduceMotion = true

@@ -45,8 +45,14 @@ Item {
     for (let i = 0; i < entries.length; i++) {
       let e = entries[i]
       let next = i + 1 < entries.length ? entries[i + 1] : null
+      let peekH = 0
+      if (e.kind === "group") {
+        let count = e.groupCount || 2
+        peekH = Math.min(2, Math.max(0, count - 1)) * Style.space(5)
+          + (count > 3 ? Style.space(10) : 0)
+      }
       total += minCardHeight
-        + (e.kind === "group" ? groupPeekRoom : 0)
+        + peekH
         + IslandModel.gapAfter(e, next, intraGroupGap, interGroupGap)
     }
     return total
@@ -280,15 +286,6 @@ Item {
     interactive: waterfallRoot.scrollable && !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
     clip: true
     cacheBuffer: Style.space(2000)
-
-    displaced: Transition {
-      NumberAnimation {
-        properties: "y"
-        duration: Style.duration(200)
-        easing.type: Easing.Bezier
-        easing.bezierCurve: Style.easeOut
-      }
-    }
 
     WheelScroll {
       flickable: waterfallFlick

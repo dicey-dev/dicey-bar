@@ -100,7 +100,9 @@ usable.
     remaining cards up cleanly, and closing runs a reversed waterfall cascade
     before morphing the anchor card back into the clock island.
 - **Groupable cards.** Two or more notifications from the same sender collapse
-  into a stacked card (`N messages ⌄`) and unfold into separate, full-width
+  into a stacked card (`N messages ⌄`) whose visual stack reflects real depth
+  (2 cards for 2 items, 3 cards for 3 items, and 3 cards plus a centered
+  three-dot overflow indicator for 4+), unfolding into separate, full-width
   individual cards linked by a continuous left accent rail with tight `4 px`
   intra-group spacing and generous `18 px` separation between groups. Every
   member of an expanded group carries an explicit collapse control
