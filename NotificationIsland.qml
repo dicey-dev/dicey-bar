@@ -30,7 +30,7 @@ PanelWindow {
   readonly property bool panelMounted: !!(controller && controller.panelMounted && onThisScreen)
   readonly property bool panelActive: !!(controller && controller.panelActive && onThisScreen)
   readonly property bool emptyPanel: !!(controller && controller.emptyPanel && onThisScreen)
-  readonly property bool blurActive: !!(controller && controller.backdropBlurEnabled && platform && platform.blurReady)
+  readonly property bool blurActive: !!(platform && platform.blurReady)
   readonly property bool bottomBar: !!(bar && bar.position === "bottom")
 
   readonly property string mode: onThisScreen && controller ? controller.mode : "closed"
@@ -99,20 +99,17 @@ PanelWindow {
   readonly property real peekStep: pointerInside ? Style.space(10) : Style.space(7)
   readonly property real stackInset: compactLayout ? Style.space(10) : Style.space(14)
 
-  // Bounded vertical budget inside the monitor height.
+  // Full-screen vertical budget: waterfall flows all the way to the monitor
+  // edge with no artificial bottom gap, and the dock lives inside the list.
   readonly property real intraGroupGap: Style.space(4)
   readonly property real interGroupGap: Style.space(18)
   readonly property real groupPeekRoom: Style.space(10)
-  readonly property real dockHeight: Style.space(40)
-  readonly property real dockGap: Style.space(10)
   readonly property real topMargin: bottomBar ? 0 : bar.topIslandMargin
   readonly property real effectiveScreenHeight: screenHeight > 0 ? screenHeight : Style.space(900)
   readonly property real maxWaterfallBudget: Math.max(
     Style.space(220),
-    effectiveScreenHeight - topMargin - anchorOffset - Style.space(48))
-  readonly property real maxWaterfallViewportHeight: Math.max(
-    Style.space(120),
-    maxWaterfallBudget - dockGap - dockHeight)
+    effectiveScreenHeight - topMargin - anchorOffset)
+  readonly property real maxWaterfallViewportHeight: maxWaterfallBudget
 
   readonly property real toastP: controller ? controller.anchorProgress : 0
   readonly property bool waterfallScrollable: waterfall.scrollable
@@ -121,7 +118,7 @@ PanelWindow {
   readonly property bool pointerInside: leadPointer.containsMouse
     || peekPointer.containsMouse
     || waterfall.hovered
-    || sharedDock.hovered
+    || emptyDock.hovered
 
   onPointerInsideChanged: {
     if (!controller || !mapped) return
@@ -216,7 +213,7 @@ PanelWindow {
     item: island.toastMode ? pill : null
     Region { item: island.toastMode && island.behind > 0 ? peekHitBand : null }
     Region { item: island.panelMounted && island.entryCount > 0 ? waterfall : null }
-    Region { item: island.panelMounted ? sharedDock : null }
+    Region { item: island.emptyPanel ? emptyDock : null }
   }
 
   // Unified keyboard contract: Escape ALWAYS closes the entire panel.
@@ -233,11 +230,6 @@ PanelWindow {
       if (!island.controller || !island.panelActive) return
       if (event.key === Qt.Key_M) {
         island.controller.toggleDnd()
-        event.accepted = true
-        return
-      }
-      if (event.key === Qt.Key_B) {
-        island.controller.toggleBackdropBlur()
         event.accepted = true
         return
       }
@@ -507,14 +499,14 @@ PanelWindow {
     }
   }
 
-  // Unified waterfall list for the notification center.
+  // Unified waterfall list for the notification center (dock lives inside as footer/header).
   Notifications.NotificationWaterfall {
     id: waterfall
     z: 15
     visible: island.panelMounted && island.entryCount > 0
     x: Math.round((parent.width - width) / 2)
     y: island.bottomBar
-      ? Math.max(island.dockHeight + island.dockGap, parent.height - island.anchorOffset - height)
+      ? Math.max(0, parent.height - island.anchorOffset - height)
       : island.anchorOffset
     bar: island.bar
     controller: island.controller
@@ -537,24 +529,21 @@ PanelWindow {
     bottomBar: island.bottomBar
   }
 
-  // Shared command dock reused for both populated waterfall and empty panel.
+  // Standalone command dock shown ONLY when the notification center is empty.
   Notifications.NotificationDock {
-    id: sharedDock
+    id: emptyDock
+    objectName: "emptyPanelDock"
     z: 16
-    visible: island.panelMounted
+    visible: island.emptyPanel
     bar: island.bar
     controller: island.controller
     maxWidth: island.expandedWidth
     compactLayout: island.compactLayout
     blurActive: island.blurActive
     bottomBar: island.bottomBar
-    dockGap: island.emptyPanel ? 0 : island.dockGap
-    revealProgress: island.emptyPanel
-      ? (island.controller ? island.controller.anchorProgress : 0)
-      : (island.controller ? island.controller.dockProgress : 0)
+    dockGap: 0
+    revealProgress: island.controller ? island.controller.anchorProgress : 0
     x: Math.round((parent.width - width) / 2)
-    y: island.emptyPanel
-      ? (island.bottomBar ? parent.height - island.anchorOffset - height : island.anchorOffset)
-      : (island.bottomBar ? Math.max(0, waterfall.y - height) : waterfall.y + waterfall.height)
+    y: island.bottomBar ? parent.height - island.anchorOffset - height : island.anchorOffset
   }
 }

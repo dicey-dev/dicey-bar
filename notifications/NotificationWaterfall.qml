@@ -35,8 +35,22 @@ Item {
   property var activeSwipeDelegate: null
   property bool swipeGestureLocked: false
   property var entryMap: ({})
+  property bool dockHovered: false
 
-  readonly property bool hovered: waterfallHover.hovered
+  // VS Code-style sticky expanded group header state (recomputed on scroll/layout).
+  property string stickyGroupId: ""
+  property var stickyGroupItem: null
+  property int stickyGroupCount: 0
+  property real stickyOffsetY: 0
+
+  readonly property real headerBarHeight: Style.space(34)
+  readonly property real headerGap: Style.space(6)
+  readonly property real dockHeight: Style.space(40)
+  readonly property real dockTopGap: Style.space(14)
+  readonly property real dockBottomPad: Style.space(20)
+  readonly property real dockFooterHeight: dockHeight + dockTopGap + dockBottomPad
+
+  readonly property bool hovered: waterfallHover.hovered || dockHovered || stickyHeaderHover.hovered
 
   readonly property real contentHeightAnalytical: {
     let entries = controller ? controller.displayEntries : []
@@ -51,11 +65,13 @@ Item {
         peekH = Math.min(2, Math.max(0, count - 1)) * Style.space(5)
           + (count > 3 ? Style.space(10) : 0)
       }
-      total += minCardHeight
+      let isTopVisual = !!(e.groupExpanded && (bottomBar ? (e.groupMemberIndex >= (e.groupCount || 1) - 1) : (e.groupMemberIndex === 0)))
+      let hdrH = isTopVisual ? (headerBarHeight + headerGap) : 0
+      total += hdrH + minCardHeight
         + peekH
         + IslandModel.gapAfter(e, next, intraGroupGap, interGroupGap)
     }
-    return total
+    return total + dockFooterHeight
   }
   readonly property real effectiveContentHeight: waterfallFlick.contentHeight > 0
     ? waterfallFlick.contentHeight
@@ -135,6 +151,86 @@ Item {
         }
       }
     }
+    Qt.callLater(updateStickyHeader)
+  }
+
+  // Recompute which expanded group (if any) overflows past the top edge of the
+  // scrollable viewport, pinning its header at y=0 and pushing it smoothly out
+  // as the group's final card scrolls past the top edge.
+  function updateStickyHeader() {
+    if (!controller || !controller.panelMounted || entryModel.count === 0) {
+      stickyGroupId = ""
+      stickyGroupItem = null
+      stickyGroupCount = 0
+      stickyOffsetY = 0
+      return
+    }
+    let viewTop = waterfallFlick.contentY
+    let probeX = waterfallFlick.width / 2
+    let topIdx = waterfallFlick.indexAt(probeX, viewTop + 1)
+    if (topIdx < 0) topIdx = waterfallFlick.indexAt(probeX, viewTop + Math.max(2, interGroupGap + 2))
+    if (topIdx < 0 || topIdx >= entryModel.count) {
+      stickyGroupId = ""
+      stickyGroupItem = null
+      stickyGroupCount = 0
+      stickyOffsetY = 0
+      return
+    }
+    let row = entryModel.get(topIdx)
+    if (!row || !row.groupExpanded || !row.groupId) {
+      stickyGroupId = ""
+      stickyGroupItem = null
+      stickyGroupCount = 0
+      stickyOffsetY = 0
+      return
+    }
+
+    let gid = row.groupId
+    let firstIdx = topIdx
+    while (firstIdx > 0) {
+      let prev = entryModel.get(firstIdx - 1)
+      if (!prev || !prev.groupExpanded || prev.groupId !== gid) break
+      firstIdx -= 1
+    }
+    let firstDel = waterfallFlick.itemAtIndex(firstIdx)
+    // If the group's inline header is still on-screen at or below viewTop, let
+    // the inline header render naturally with zero sticky overlay.
+    if (firstDel && firstDel.y >= viewTop - 0.5) {
+      stickyGroupId = ""
+      stickyGroupItem = null
+      stickyGroupCount = 0
+      stickyOffsetY = 0
+      return
+    }
+
+    let lastIdx = topIdx
+    while (lastIdx + 1 < entryModel.count) {
+      let nxt = entryModel.get(lastIdx + 1)
+      if (!nxt || !nxt.groupExpanded || nxt.groupId !== gid) break
+      lastIdx += 1
+    }
+    let offset = 0
+    let lastDel = waterfallFlick.itemAtIndex(lastIdx)
+    if (lastDel) {
+      let groupBottom = lastDel.y + lastDel.inlineHeaderRoom + lastDel.surfaceSlotHeight
+      let remaining = groupBottom - viewTop
+      if (remaining <= 0) {
+        stickyGroupId = ""
+        stickyGroupItem = null
+        stickyGroupCount = 0
+        stickyOffsetY = 0
+        return
+      }
+      if (remaining < headerBarHeight) {
+        offset = remaining - headerBarHeight
+      }
+    }
+
+    let leadEntry = entryMap["group:" + gid] || entryMap[row.entryId] || null
+    stickyGroupId = gid
+    stickyGroupItem = leadEntry ? leadEntry.item : null
+    stickyGroupCount = row.groupCount || (leadEntry ? leadEntry.groupCount : 0)
+    stickyOffsetY = offset
   }
 
   function resetSwipeState() {
@@ -201,11 +297,22 @@ Item {
     swipeIdleTimer.restart()
     if (swipeGestureLocked) return
     if (phase === Qt.ScrollMomentum && !activeSwipeDelegate) return
+    // Do not start a swipe-to-dismiss gesture through the pinned sticky header.
+    if (!activeSwipeDelegate && stickyGroupId !== "" && wheel.y < headerBarHeight + stickyOffsetY) {
+      wheel.accepted = false
+      return
+    }
 
     let target = activeSwipeDelegate
     if (!target || target.swipeDismissing) {
-      target = waterfallFlick.itemAt(waterfallFlick.width / 2, wheel.y + waterfallFlick.contentY)
+      let listY = wheel.y + waterfallFlick.contentY
+      target = waterfallFlick.itemAt(waterfallFlick.width / 2, listY)
       if (!target || target.swipeDismissing) return
+      // Ignore horizontal swipes over a card's inline group header bar.
+      if (target.inlineHeaderRoom > 0 && listY < target.y + target.inlineHeaderRoom) {
+        wheel.accepted = false
+        return
+      }
       activeSwipeDelegate = target
     }
     if (target.applySwipeDelta(dx)) {
@@ -243,6 +350,7 @@ Item {
         }
       } else if (waterfallRoot.controller.closing || !waterfallRoot.controller.panelMounted) {
         waterfallRoot.resetSwipeState()
+        if (!waterfallRoot.controller.panelMounted) waterfallRoot.updateStickyHeader()
       }
     }
     function onFocusedIndexChanged() {
@@ -250,15 +358,18 @@ Item {
         waterfallRoot.ensureIndexVisible(waterfallRoot.controller.focusedIndex)
     }
     function onGroupCollapsed(groupId) {
-      // Keep the collapsed group lead inside the viewport without resetting
-      // scroll to the top of a long inbox.
+      // Keep the collapsed group lead cleanly inside the viewport (if the user
+      // collapsed from a pinned sticky header mid-group, land right at the lead).
+      let wasSticky = (waterfallRoot.stickyGroupId === groupId)
       let leadId = "group:" + groupId
       for (let i = 0; i < entryModel.count; i++) {
         if (entryModel.get(i).entryId === leadId) {
-          waterfallRoot.ensureIndexVisible(i)
+          if (wasSticky) waterfallFlick.positionViewAtIndex(i, ListView.Beginning)
+          else waterfallRoot.ensureIndexVisible(i)
           break
         }
       }
+      Qt.callLater(waterfallRoot.updateStickyHeader)
     }
   }
 
@@ -287,6 +398,13 @@ Item {
     clip: true
     cacheBuffer: Style.space(2000)
 
+    onContentYChanged: waterfallRoot.updateStickyHeader()
+    onContentHeightChanged: Qt.callLater(waterfallRoot.updateStickyHeader)
+    onHeightChanged: Qt.callLater(waterfallRoot.updateStickyHeader)
+
+    header: waterfallRoot.bottomBar ? scrollableDockComponent : null
+    footer: waterfallRoot.bottomBar ? null : scrollableDockComponent
+
     WheelScroll {
       flickable: waterfallFlick
       stepHeight: Style.space(56)
@@ -310,6 +428,7 @@ Item {
       blurActive: waterfallRoot.blurActive
       nowSeconds: waterfallRoot.nowSeconds
       bottomBar: waterfallRoot.bottomBar
+      stickyGroupId: waterfallRoot.stickyGroupId
       onDelegateCreated: waterfallRoot.delegateCreateCount += 1
       onDelegateDestroyed: function(ref) {
         if (waterfallRoot.activeSwipeDelegate === ref)
@@ -318,6 +437,86 @@ Item {
       onSwipeCommitted: function(keys) {
         if (!waterfallRoot.controller) return
         waterfallRoot.controller.commitDismissedKeys(keys)
+      }
+    }
+  }
+
+  // Non-sticky command dock rendered as the last scrollable item in ListView
+  // (footer on top bar, header on bottom bar), scrolling cleanly out of view
+  // when notifications exceed the screen height.
+  Component {
+    id: scrollableDockComponent
+
+    Item {
+      id: dockSlot
+      objectName: "scrollableDockFooter"
+      width: waterfallFlick.width
+      height: waterfallRoot.dockFooterHeight
+
+      // Clicking empty space beside the centered dock pill closes the panel.
+      MouseArea {
+        anchors.fill: parent
+        enabled: !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        onClicked: if (waterfallRoot.controller) waterfallRoot.controller.requestClose("outside")
+      }
+
+      NotificationDock {
+        id: inlineDock
+        z: 2
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: waterfallRoot.bottomBar ? waterfallRoot.dockBottomPad : waterfallRoot.dockTopGap
+        bar: waterfallRoot.bar
+        controller: waterfallRoot.controller
+        maxWidth: waterfallRoot.expandedWidth
+        compactLayout: waterfallRoot.compactLayout
+        blurActive: waterfallRoot.blurActive
+        bottomBar: waterfallRoot.bottomBar
+        dockGap: 0
+        revealProgress: waterfallRoot.controller ? waterfallRoot.controller.dockProgress : 0
+        onHoveredChanged: waterfallRoot.dockHovered = hovered
+        Component.onDestruction: waterfallRoot.dockHovered = false
+      }
+    }
+  }
+
+  // VS Code-style sticky expanded group header pinned to the top edge of the
+  // waterfall while earlier members of an expanded group overflow above.
+  Item {
+    id: stickyHeaderClip
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.top: parent.top
+    height: waterfallRoot.headerBarHeight + Style.space(14)
+    z: 40
+    clip: true
+    visible: waterfallRoot.stickyGroupId !== ""
+      && !!(waterfallRoot.controller && waterfallRoot.controller.panelMounted)
+
+    HoverHandler {
+      id: stickyHeaderHover
+      enabled: stickyHeaderClip.visible && !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
+    }
+
+    NotificationGroupHeader {
+      id: stickyGroupHeader
+      width: waterfallRoot.expandedWidth
+      height: waterfallRoot.headerBarHeight
+      x: 0
+      y: waterfallRoot.stickyOffsetY
+      opacity: waterfallRoot.controller ? waterfallRoot.controller.anchorProgress : 1
+      bar: waterfallRoot.bar
+      item: waterfallRoot.stickyGroupItem
+      groupId: waterfallRoot.stickyGroupId
+      groupCount: waterfallRoot.stickyGroupCount
+      pinned: true
+      blurActive: waterfallRoot.blurActive
+      interactive: !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
+      cardRadius: waterfallRoot.cardRadius
+      padX: waterfallRoot.cardPadX
+      onCollapseClicked: {
+        if (waterfallRoot.controller && waterfallRoot.controller.panelActive && waterfallRoot.stickyGroupId !== "")
+          waterfallRoot.controller.collapseGroup(waterfallRoot.stickyGroupId)
       }
     }
   }

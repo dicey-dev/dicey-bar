@@ -22,6 +22,7 @@ PLATFORM = NOTIF_DIR / "NotificationPlatform.qml"
 WATERFALL = NOTIF_DIR / "NotificationWaterfall.qml"
 DELEGATE = NOTIF_DIR / "NotificationDelegate.qml"
 DOCK = NOTIF_DIR / "NotificationDock.qml"
+GROUP_HEADER = NOTIF_DIR / "NotificationGroupHeader.qml"
 SERVICE = NOTIF_DIR / "NotificationService.qml"
 DAEMON = NOTIF_DIR / "NotificationDaemon.qml"
 DND = ROOT / "indicators" / "Dnd.qml"
@@ -394,7 +395,7 @@ def copy_notification_tree(tmp: Path) -> None:
 
     notif_dst = tmp / "notifications"
     notif_dst.mkdir()
-    for name in ("NotificationController.qml", "NotificationWaterfall.qml", "NotificationDelegate.qml", "NotificationDock.qml"):
+    for name in ("NotificationController.qml", "NotificationWaterfall.qml", "NotificationDelegate.qml", "NotificationDock.qml", "NotificationGroupHeader.qml"):
         shutil.copy2(NOTIF_DIR / name, notif_dst / name)
 
     island_src = (
@@ -477,12 +478,10 @@ Item {
         property color background: "#1a1b26"
         property color foreground: "#c0caf5"
         property string fontFamily: "monospace"
-        property bool notificationBackdropBlur: false
         property var popoutRequests: []
         property var popoutReleases: []
 
         function focusedScreenName() { return "DP-1" }
-        function toggleNotificationBackdropBlur() { notificationBackdropBlur = !notificationBackdropBlur }
         function requestPopout(owner) { popoutRequests.push(owner) }
         function releasePopout(owner) { popoutReleases.push(owner) }
     }
@@ -684,16 +683,26 @@ Item {
             compare(ctrl.entryCount, 5)
             compare(island.delegateCreateCount, beforeExpandCreates + 2)
 
-            // Every expanded member of Slack (lead, middle, final) has an explicit collapse button!
+            // Expanded group renders a single inline group header (app name + collapse)
+            // instead of repeating collapse buttons on every expanded card!
             var groupBtns = findAllByProp(wfFlick, "objectName", "groupToggleBtn", [])
             var visibleGroupBtns = []
             for (var b = 0; b < groupBtns.length; b++) {
                 if (groupBtns[b].visible) visibleGroupBtns.push(groupBtns[b])
             }
-            compare(visibleGroupBtns.length, 3)
+            compare(visibleGroupBtns.length, 0)
 
-            // Clicking the 3rd (final) member's collapse button collapses the whole Slack group!
-            mouseClick(visibleGroupBtns[2], visibleGroupBtns[2].width / 2, visibleGroupBtns[2].height / 2, Qt.LeftButton)
+            var inlineHdrs = findAllByProp(wfFlick, "objectName", "inlineGroupHeader", [])
+            var visibleInlineHdrs = []
+            for (var ih = 0; ih < inlineHdrs.length; ih++) {
+                if (inlineHdrs[ih].visible) visibleInlineHdrs.push(inlineHdrs[ih])
+            }
+            compare(visibleInlineHdrs.length, 1)
+            compare(visibleInlineHdrs[0].appTitle, "Slack")
+            compare(visibleInlineHdrs[0].groupCount, 3)
+
+            // Clicking the expanded group header collapses the whole Slack group!
+            mouseClick(visibleInlineHdrs[0], visibleInlineHdrs[0].width / 2, visibleInlineHdrs[0].height / 2, Qt.LeftButton)
             wait(30)
             compare(ctrl.entryCount, 3)
             compare(ctrl.displayEntries[1].kind, "group")
@@ -798,13 +807,23 @@ Item {
             verify(u1.accepted)
             compare(ctrl.entryCount, 1)
 
-            // Scrollbar floats cleanly outside the card column on long lists, and
-            // expanded groups render continuous left rails while standalone cards do not.
+            // Full-screen bottom boundary: waterfall viewport reaches monitor edge
+            // with zero artificial bottom cutoff, and the dock lives as a non-sticky
+            // scrollable footer inside ListView.
+            compare(Math.round(island.maxWaterfallViewportHeight),
+                    Math.round(island.effectiveScreenHeight - island.topMargin - island.anchorOffset))
+            var footerDock = findChildByProp(wfFlick, "objectName", "scrollableDockFooter")
+            verify(footerDock !== null)
+
+            // Scrollbar floats cleanly outside the card column on long lists,
+            // expanded groups render continuous left rails, AND scrolling down into
+            // an expanded group pins a VS Code-style sticky header at top that collapses
+            // the group cleanly when clicked!
             var many = []
-            for (var mi = 0; mi < 12; mi++) {
-                many.push(item("m" + mi, mi < 5 ? "T3 Code" : (mi < 9 ? "Zen" : "App" + mi),
+            for (var mi = 0; mi < 16; mi++) {
+                many.push(item("m" + mi, mi < 10 ? "T3 Code" : (mi < 14 ? "Zen" : "App" + mi),
                                "Title " + mi, "Message body " + mi, 1,
-                               mi < 5 ? { groupKey: "t3" } : (mi < 9 ? { groupKey: "zen" } : {})))
+                               mi < 10 ? { groupKey: "t3" } : (mi < 14 ? { groupKey: "zen" } : {})))
             }
             mockInbox.rows = many
             wait(20)
@@ -820,10 +839,41 @@ Item {
             for (var ri = 0; ri < rails.length; ri++) {
                 if (rails[ri].visible) visibleRails++
             }
-            verify(visibleRails >= 5)
+            verify(visibleRails >= 10)
+
+            // At top of list (contentY == 0), sticky header is NOT active (inline header shows).
+            compare(wfHit.stickyGroupId, "")
+            // Scroll partway down into the 10-item T3 Code group: sticky header pins!
+            wfFlick.contentY = 260
+            wait(20)
+            compare(wfHit.stickyGroupId, "t3")
+            compare(wfHit.stickyGroupCount, 10)
+            compare(Math.round(wfHit.stickyOffsetY), 0)
+            var stickyHdr = findChildByProp(wfHit, "objectName", "stickyGroupHeader")
+            verify(stickyHdr !== null && stickyHdr.visible)
+            // Swiping horizontally on the pinned sticky header must NOT dismiss any card.
+            var countBeforeHdrSwipe = ctrl.entryCount
+            mouseWheel(wfHit, wfHit.width / 2, 14, 280, 0)
+            wait(30)
+            compare(ctrl.entryCount, countBeforeHdrSwipe)
+            // Clicking the sticky header collapses the T3 Code group and clears sticky state!
+            // First verify smooth VS Code-style push-up when the last card of t3 nears viewTop.
+            var t3Last = wfFlick.itemAtIndex(9)
+            verify(t3Last !== null)
+            wfFlick.contentY = Math.round(t3Last.y + t3Last.inlineHeaderRoom + t3Last.surfaceSlotHeight - 14)
+            wait(20)
+            compare(wfHit.stickyGroupId, "t3")
+            verify(wfHit.stickyOffsetY < 0 && wfHit.stickyOffsetY > -wfHit.headerBarHeight)
+            // Scroll back inside t3 and click the pinned sticky header to collapse cleanly.
+            wfFlick.contentY = 260
+            wait(20)
+            compare(Math.round(wfHit.stickyOffsetY), 0)
+            mouseClick(stickyHdr, stickyHdr.width / 2, stickyHdr.height / 2, Qt.LeftButton)
+            wait(30)
+            compare(wfHit.stickyGroupId, "")
+            compare(ctrl.displayEntries[0].kind, "group")
 
             // Clear back to a single item and dismiss it into empty panel.
-            ctrl.collapseGroup("t3")
             ctrl.collapseGroup("zen")
             mockInbox.rows = [item("v3", "Calendar", "Standup", "Starts in 5 minutes", 1)]
             wait(20)
@@ -833,17 +883,17 @@ Item {
             compare(island.mode, "empty")
             verify(island.layerShell.keyboardFocus !== WlrKeyboardFocus.None)
 
-            // Shared dock buttons (DND, Blur, Close) work directly in empty panel.
-            var dockDnd = findChildByProp(island, "objectName", "dockDndBtn")
-            var dockBlur = findChildByProp(island, "objectName", "dockBlurBtn")
-            var dockClose = findChildByProp(island, "objectName", "dockCloseBtn")
-            verify(dockDnd !== null && dockBlur !== null && dockClose !== null)
+            // Shared dock buttons (DND, Close — no opt-in Blur toggle) work in empty panel.
+            var emptyDock = findChildByProp(island, "objectName", "emptyPanelDock")
+            verify(emptyDock !== null && emptyDock.visible)
+            var dockDnd = findChildByProp(emptyDock, "objectName", "dockDndBtn")
+            var dockBlur = findChildByProp(emptyDock, "objectName", "dockBlurBtn")
+            var dockClose = findChildByProp(emptyDock, "objectName", "dockCloseBtn")
+            verify(dockDnd !== null && dockBlur === null && dockClose !== null)
             mouseClick(dockDnd, dockDnd.width / 2, dockDnd.height / 2, Qt.LeftButton)
             verify(mockInbox.doNotDisturb)
-            mouseClick(dockBlur, dockBlur.width / 2, dockBlur.height / 2, Qt.LeftButton)
-            verify(mockBar.notificationBackdropBlur)
 
-            // Native backdrop blur region & HyprlandWindow.opacity contract.
+            // Native backdrop blur is always enabled (activates as soon as platform.blurReady is true).
             verify(backdrop.bgEffect.blurRegion === null) // blurReady is still false
             mockPlatform.blurReady = true
             verify(backdrop.bgEffect.blurRegion !== null)
@@ -956,7 +1006,8 @@ Item {
             wait(40)
             compare(ctrl.entryCount, 3)
             var grpHit = findChildByProp(island, "objectName", "waterfallHitArea")
-            mouseWheel(grpHit, grpHit.width / 2, 40, 280, 0)
+            // Swipe on card #0 below its inline group header (y = 72).
+            mouseWheel(grpHit, grpHit.width / 2, 72, 280, 0)
             wait(320)
             compare(mockInbox.rows.length, 2)
             compare(ctrl.entryCount, 2)
@@ -974,7 +1025,7 @@ Item {
             // 210ms fly-out) flushes the committed dismissal of gl2 and resets
             // the retained delegate cleanly for gl0 (3 items -> 2, not 3).
             wait(300)
-            mouseWheel(grpHit, grpHit.width / 2, 40, 280, 0)
+            mouseWheel(grpHit, grpHit.width / 2, 72, 280, 0)
             wait(40)
             var gl0 = item("gl0", "Slack", "Newest", "Arrived mid-swipe", 1, { groupKey: "slack" })
             mockInbox.rows = [gl0].concat(mockInbox.rows)
@@ -1000,7 +1051,7 @@ Item {
             mockInbox.rows = grp3b
             wait(40)
             compare(ctrl.entryCount, 3)
-            var member2Y = Math.round(island.minCardHeight + island.intraGroupGap + island.minCardHeight / 2)
+            var member2Y = Math.round(leadDel.height + 34)
             mouseWheel(grpHit, grpHit.width / 2, member2Y, 280, 0)
             wait(40)
             ctrl.collapseGroup("slack")
@@ -1106,10 +1157,10 @@ Item {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_every_notification_text_is_plain(self):
-        for path in (ISLAND, CARD, DELEGATE, DOCK, WATERFALL):
+        for path in (ISLAND, CARD, DELEGATE, DOCK, WATERFALL, GROUP_HEADER):
             source = path.read_text()
             blocks = re.findall(r"\bText \{(.*?)\n\s*\}", source, re.S)
-            if path in (ISLAND, CARD, DELEGATE, DOCK):
+            if path in (ISLAND, CARD, DELEGATE, DOCK, GROUP_HEADER):
                 self.assertGreater(len(blocks), 0, path.name)
             for block in blocks:
                 self.assertIn("textFormat: Text.PlainText", block, path.name)

@@ -2,9 +2,9 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 
-// Shared command dock rendered at the far end of the notification waterfall
-// (and reused inside the empty panel) with explicit DND, Blur, Clear all, and
-// Close controls. "Collapse" is reserved strictly for notification groups.
+// Shared command dock rendered as the last scrollable item of the notification
+// waterfall (and reused inside the empty panel) with explicit DND, Clear all,
+// and Close controls. "Collapse" is reserved strictly for notification groups.
 Item {
   id: dockRoot
 
@@ -22,7 +22,6 @@ Item {
   readonly property real dockP: revealProgress
   readonly property int count: controller ? controller.stackCount : 0
   readonly property bool dnd: !!(controller && controller.dnd)
-  readonly property bool blurOn: !!(controller && controller.backdropBlurEnabled)
   readonly property bool clearConfirm: !!(controller && controller.clearConfirm)
 
   width: dockPill.width
@@ -43,7 +42,8 @@ Item {
     height: dockRoot.dockHeight
     radius: height / 2
     color: Qt.rgba(dockRoot.bar.background.r, dockRoot.bar.background.g, dockRoot.bar.background.b,
-                   dockRoot.blurActive ? 0.60 : 0.98)
+                   dockRoot.blurActive ? 0.60 : 0.96)
+    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
     border.width: 1
     border.color: Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b,
                           dockRoot.blurActive ? 0.26 : 0.16)
@@ -148,59 +148,6 @@ Item {
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
           onClicked: if (dockRoot.controller && dockRoot.controller.panelActive) dockRoot.controller.toggleDnd()
-        }
-      }
-
-      // Blur toggle
-      Rectangle {
-        objectName: "dockBlurBtn"
-        anchors.verticalCenter: parent.verticalCenter
-        width: blurRow.implicitWidth + Style.space(14)
-        height: Style.space(28)
-        radius: height / 2
-        color: dockRoot.blurOn
-          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
-          : (blurMouse.containsMouse
-              ? Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.12)
-              : Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.06))
-        border.width: 1
-        border.color: dockRoot.blurOn
-          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.40)
-          : "transparent"
-
-        Row {
-          id: blurRow
-          anchors.centerIn: parent
-          spacing: Style.space(4)
-
-          Rectangle {
-            visible: dockRoot.blurOn
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(5)
-            height: width
-            radius: width / 2
-            color: Commons.Color.accent
-          }
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: "Blur"
-            color: dockRoot.blurOn
-              ? Commons.Color.accent
-              : Qt.rgba(dockRoot.bar.foreground.r, dockRoot.bar.foreground.g, dockRoot.bar.foreground.b, 0.78)
-            font.family: dockRoot.bar.fontFamily
-            font.pixelSize: Style.font.caption
-            font.bold: dockRoot.blurOn
-          }
-        }
-
-        MouseArea {
-          id: blurMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (dockRoot.controller && dockRoot.controller.panelActive) dockRoot.controller.toggleBackdropBlur()
         }
       }
 

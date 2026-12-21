@@ -39,6 +39,7 @@ Item {
   required property bool blurActive
   required property double nowSeconds
   required property bool bottomBar
+  property string stickyGroupId: ""
 
   signal delegateCreated()
   signal delegateDestroyed(var delegateRef)
@@ -83,9 +84,16 @@ Item {
   readonly property real effectivePeekRoom: isCollapsedGroup ? (peekLipCount * lipStep + overflowIndicatorRoom) : 0
   readonly property bool isGroupTopVisual: groupExpanded && (bottomBar ? groupMemberIndex >= groupCount - 1 : groupMemberIndex === 0)
   readonly property bool isGroupBottomVisual: groupExpanded && (bottomBar ? groupMemberIndex === 0 : groupMemberIndex >= groupCount - 1)
+  readonly property bool hasInlineGroupHeader: groupExpanded && isGroupTopVisual
+  readonly property real headerBarHeight: Style.space(34)
+  readonly property real headerGap: Style.space(6)
+  readonly property real inlineHeaderRoom: hasInlineGroupHeader ? (headerBarHeight + headerGap) : 0
   readonly property bool critical: !!(entry && entry.item && entry.item.urgency === IslandModel.CRITICAL)
   readonly property bool kbFocused: !!(controller && controller.keyboardActive && controller.focusedId === entryId)
-  readonly property real cardHeight: Math.max(minCardHeight, Math.ceil(entryCardBody.implicitHeight + cardPadY * 2))
+  readonly property real effectiveMinCardHeight: groupExpanded
+    ? (compactLayout ? Style.space(62) : Style.space(68))
+    : minCardHeight
+  readonly property real cardHeight: Math.max(effectiveMinCardHeight, Math.ceil(entryCardBody.implicitHeight + cardPadY * 2))
   readonly property real surfaceSlotHeight: cardHeight + effectivePeekRoom
 
   // Viewport-relative rank so closing a scrolled list collapses the visible
@@ -283,7 +291,7 @@ Item {
 
   z: -visibleRank
   width: listView ? listView.width : expandedWidth
-  height: surfaceSlotHeight + gapAfter
+  height: inlineHeaderRoom + surfaceSlotHeight + gapAfter
 
   // Visual wrapper carries the FLIP vertical glide offset so `cardDelegate.y`
   // remains strictly authoritative for ListView's layout engine.
@@ -293,6 +301,33 @@ Item {
     width: parent.width
     height: parent.height
     y: cardDelegate._glideOffsetY
+
+  // Inline top-of-group header rendered above the first card of an expanded
+  // group; hands off seamlessly to NotificationWaterfall's sticky overlay once
+  // scrolled past the viewport top edge.
+  NotificationGroupHeader {
+    id: inlineGroupHeader
+    visible: cardDelegate.hasInlineGroupHeader && cardDelegate.trackP > 0.15
+    opacity: (cardDelegate.stickyGroupId === cardDelegate.groupId ? 0 : cardDelegate.trackP)
+    bar: cardDelegate.bar
+    item: cardDelegate.entry ? cardDelegate.entry.item : null
+    groupId: cardDelegate.groupId
+    groupCount: cardDelegate.groupCount
+    pinned: false
+    blurActive: cardDelegate.blurActive
+    interactive: cardDelegate.stickyGroupId !== cardDelegate.groupId
+      && !!(cardDelegate.controller && cardDelegate.controller.panelActive)
+    cardRadius: cardDelegate.cardRadius
+    padX: cardDelegate.cardPadX
+    width: cardDelegate.expandedWidth
+    height: cardDelegate.headerBarHeight
+    x: Math.round((parent.width - width) / 2)
+    y: 0
+    onCollapseClicked: {
+      if (cardDelegate.controller && cardDelegate.controller.panelActive)
+        cardDelegate.controller.collapseGroup(cardDelegate.groupId)
+    }
+  }
 
   // Continuous vertical accent rail in the left gutter linking all cards of an
   // expanded group into one clear visual chapter, terminating cleanly before
@@ -305,7 +340,7 @@ Item {
     readonly property bool useGutter: cardDelegate.swipeMargin >= Style.space(14)
     readonly property real railTop: cardDelegate.isGroupTopVisual ? Style.space(10) : 0
     readonly property real railBottom: cardDelegate.isGroupBottomVisual
-      ? (cardDelegate.surfaceSlotHeight - Style.space(10))
+      ? (cardDelegate.inlineHeaderRoom + cardDelegate.surfaceSlotHeight - Style.space(10))
       : cardDelegate.height
 
     visible: cardDelegate.groupExpanded && cardDelegate.trackP > 0.25 && railBottom > railTop
@@ -337,7 +372,7 @@ Item {
     width: cardDelegate.expandedWidth
     height: cardDelegate.cardHeight
     x: Math.round((parent.width - width) / 2)
-    y: cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.effectivePeekRoom : 0
+    y: cardDelegate.inlineHeaderRoom + (cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.effectivePeekRoom : 0)
     radius: cardDelegate.cardRadius
     color: cardDelegate.swipeArmed
       ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.18)
@@ -374,7 +409,7 @@ Item {
     width: cardDelegate.expandedWidth
     height: cardDelegate.surfaceSlotHeight
     x: Math.round((parent.width - width) / 2)
-    y: 0
+    y: cardDelegate.inlineHeaderRoom
     opacity: (cardDelegate.isVisualAnchor ? 1 : cardDelegate.trackP) * cardDelegate.swipeFade
     scale: cardDelegate.isVisualAnchor ? 1 : (0.95 + 0.05 * cardDelegate.trackP)
     transform: [
@@ -470,7 +505,8 @@ Item {
         ? (cardDelegate.anchorStartRadius + (cardDelegate.cardRadius - cardDelegate.anchorStartRadius) * cardDelegate.trackP)
         : cardDelegate.cardRadius
       color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                     cardDelegate.blurActive ? 0.56 : 0.98)
+                     cardDelegate.blurActive ? 0.56 : 0.96)
+      Behavior on color { ColorAnimation { duration: Style.duration(140) } }
       border.width: cardDelegate.kbFocused ? Math.max(2, Style.space(2)) : 1
       border.color: cardDelegate.kbFocused
         ? Commons.Color.accent

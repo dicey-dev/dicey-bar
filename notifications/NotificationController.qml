@@ -58,7 +58,6 @@ Item {
   readonly property bool presentationEnabled: !!(bar && bar.islandEnabled && !bar.barHidden && !bar.vertical)
   readonly property bool bottomBar: !!(bar && bar.position === "bottom")
   readonly property bool dnd: !!(inbox && inbox.doNotDisturb)
-  readonly property bool backdropBlurEnabled: !!(bar && bar.notificationBackdropBlur)
 
   // Continuous master-timeline tracks derived purely from `progress`.
   readonly property real anchorProgress: IslandModel.anchorProgress(progress)
@@ -464,11 +463,6 @@ Item {
 
   function toggleDnd() {
     if (inbox) inbox.toggleDnd()
-  }
-
-  function toggleBackdropBlur() {
-    if (bar && typeof bar.toggleNotificationBackdropBlur === "function")
-      bar.toggleNotificationBackdropBlur()
   }
 
   // Keyboard navigation by stable entry identity.

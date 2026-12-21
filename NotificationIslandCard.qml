@@ -25,15 +25,14 @@ Item {
   readonly property color accentTone: critical ? Commons.Color.urgent : Commons.Color.accent
   readonly property int iconBoxSize: compact ? Style.space(34) : Style.space(38)
   readonly property int iconGlyphSize: compact ? Style.space(20) : Style.space(22)
-  // Every member of a multi-item group carries an explicit expand/collapse pill
-  // so an expanded group can always be collapsed even when the lead scrolled away.
-  readonly property bool showGroupPill: expandedMode && groupCount >= IslandModel.GROUP_THRESHOLD
-  readonly property string groupPillLabel: {
-    if (!showGroupPill) return ""
-    if (!groupExpanded) return compact ? String(groupCount) : (groupCount + " messages")
-    if (isGroupLead) return compact ? "Collapse" : ("Collapse " + groupCount)
-    return (groupMemberIndex + 1) + " of " + groupCount
-  }
+  // Only collapsed multi-item stacks carry an expand badge on the card itself;
+  // expanded groups use their dedicated sticky group header instead of repeating
+  // collapse controls or app names on every card.
+  readonly property bool showGroupPill: expandedMode && !groupExpanded && groupCount >= IslandModel.GROUP_THRESHOLD
+  readonly property bool hideSenderHeader: expandedMode && groupExpanded
+  readonly property string groupPillLabel: showGroupPill
+    ? (compact ? String(groupCount) : (groupCount + " messages"))
+    : ""
 
   implicitHeight: Math.max(iconWell.height, textColumn.implicitHeight)
 
@@ -100,8 +99,9 @@ Item {
     spacing: Style.space(2)
 
     Item {
+      visible: !root.hideSenderHeader
       width: parent.width
-      height: Math.max(senderText.implicitHeight, rightMetaRow.implicitHeight)
+      height: visible ? Math.max(senderText.implicitHeight, rightMetaRow.implicitHeight) : 0
 
       // Reserve vivid dot strictly for urgent notifications so ordinary cards stay calm.
       Rectangle {
@@ -140,7 +140,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         spacing: Style.space(6)
 
-        // Explicit group expand / collapse control on every group member.
+        // Expand control on collapsed multi-item group stacks.
         Item {
           id: groupPillHit
           objectName: "groupToggleBtn"
@@ -155,16 +155,11 @@ Item {
             width: groupPillRow.implicitWidth + Style.space(12)
             height: Math.max(Style.space(20), groupPillRow.implicitHeight + Style.space(4))
             radius: height / 2
-            readonly property bool strong: !root.groupExpanded || root.isGroupLead
             color: groupPillHover.containsMouse
               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
-              : (strong
-                  ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.13)
-                  : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08))
+              : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.13)
             border.width: 1
-            border.color: groupPillHover.containsMouse || strong
-              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.34)
-              : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.14)
+            border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.34)
 
             Behavior on color { ColorAnimation { duration: Style.duration(110) } }
 
@@ -177,31 +172,19 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: root.groupPillLabel
-                color: groupPill.strong || groupPillHover.containsMouse
-                  ? Commons.Color.accent
-                  : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.72)
+                color: Commons.Color.accent
                 font.family: root.bar.fontFamily
                 font.pixelSize: Style.font.caption
-                font.bold: groupPill.strong
+                font.bold: true
               }
 
               Text {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: "\u{f0140}"
-                color: groupPill.strong || groupPillHover.containsMouse
-                  ? Commons.Color.accent
-                  : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.68)
+                color: Commons.Color.accent
                 font.family: root.bar.fontFamily
                 font.pixelSize: Style.font.caption
-                rotation: root.groupExpanded ? 180 : 0
-                Behavior on rotation {
-                  NumberAnimation {
-                    duration: Style.duration(180)
-                    easing.type: Easing.Bezier
-                    easing.bezierCurve: Style.easeOut
-                  }
-                }
               }
             }
           }
@@ -233,18 +216,53 @@ Item {
       }
     }
 
-    Text {
+    Item {
       width: parent.width
-      textFormat: Text.PlainText
-      text: IslandModel.headline(root.item)
-      color: root.bar.foreground
-      font.family: root.bar.fontFamily
-      font.pixelSize: Style.font.subtitle
-      font.bold: true
-      wrapMode: root.expandedMode ? Text.Wrap : Text.NoWrap
-      maximumLineCount: root.expandedMode ? 2 : 1
-      elide: Text.ElideRight
-      lineHeight: 1.22
+      height: Math.max(headlineText.implicitHeight, root.hideSenderHeader ? inlineAgeText.implicitHeight : 0)
+
+      Rectangle {
+        id: inlineCriticalDot
+        visible: root.hideSenderHeader && root.critical
+        width: visible ? Style.space(5) : 0
+        height: Style.space(5)
+        radius: height / 2
+        anchors.left: parent.left
+        y: Math.round((Style.font.subtitle * 1.22 - height) / 2)
+        color: Commons.Color.urgent
+      }
+
+      Text {
+        id: headlineText
+        anchors.left: inlineCriticalDot.visible ? inlineCriticalDot.right : parent.left
+        anchors.leftMargin: inlineCriticalDot.visible ? Style.space(6) : 0
+        anchors.right: root.hideSenderHeader && inlineAgeText.visible ? inlineAgeText.left : parent.right
+        anchors.rightMargin: root.hideSenderHeader && inlineAgeText.visible ? Style.space(10) : 0
+        textFormat: Text.PlainText
+        text: IslandModel.headline(root.item)
+        color: root.bar.foreground
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+        wrapMode: root.expandedMode ? Text.Wrap : Text.NoWrap
+        maximumLineCount: root.expandedMode ? 2 : 1
+        elide: Text.ElideRight
+        lineHeight: 1.22
+      }
+
+      Text {
+        id: inlineAgeText
+        visible: root.hideSenderHeader && text !== ""
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: Style.space(2)
+        textFormat: Text.PlainText
+        text: IslandModel.ageLabel(root.item ? root.item.ts : 0, root.nowSeconds)
+        color: root.critical
+          ? Commons.Color.urgent
+          : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.54)
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.font.caption
+      }
     }
 
     Text {
