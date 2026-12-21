@@ -45,8 +45,8 @@ PanelWindow {
     right: true
   }
 
-  // Constant subtle vertical scrim; overall surface opacity (including blur)
-  // is animated smoothly by HyprlandWindow.opacity above.
+  // Whisper-light vertical tint so Hyprland's creamy high-radius vapor blur
+  // stays airy and luminous while HyprlandWindow.opacity fades blur smoothly.
   Rectangle {
     id: backdropSurface
     anchors.fill: parent
@@ -55,13 +55,13 @@ PanelWindow {
       GradientStop {
         position: 0.0
         color: backdrop.blurActive && backdrop.bar
-          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.18)
+          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.14)
           : "transparent"
       }
       GradientStop {
         position: 1.0
         color: backdrop.blurActive && backdrop.bar
-          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.10)
+          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.06)
           : "transparent"
       }
     }

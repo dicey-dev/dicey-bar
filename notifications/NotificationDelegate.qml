@@ -275,10 +275,10 @@ Item {
         y: cardSurface.y + (cardDelegate.bottomBar ? -1 : 1) * Style.space(5) * depth
         radius: cardSurface.radius
         color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                       cardDelegate.blurActive ? 0.86 : 0.96)
+                       cardDelegate.blurActive ? 0.68 : 0.96)
         border.width: 1
         border.color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                              0.12 - 0.03 * depth)
+                              (cardDelegate.blurActive ? 0.16 : 0.12) - 0.03 * depth)
       }
     }
 
@@ -299,20 +299,36 @@ Item {
         ? (cardDelegate.anchorStartRadius + (cardDelegate.cardRadius - cardDelegate.anchorStartRadius) * cardDelegate.trackP)
         : cardDelegate.cardRadius
       color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                     cardDelegate.blurActive ? 0.91 : 1.0)
+                     cardDelegate.blurActive ? 0.78 : 0.98)
       border.width: cardDelegate.kbFocused ? Math.max(2, Style.space(2)) : 1
       border.color: cardDelegate.kbFocused
         ? Commons.Color.accent
         : (cardDelegate.critical
-            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.70)
+            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.72)
             : (cardHover.hovered
-                ? Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.24)
-                : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.14)))
+                ? Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
+                          cardDelegate.blurActive ? 0.30 : 0.24)
+                : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
+                          cardDelegate.blurActive ? 0.22 : 0.14)))
       clip: true
 
       Behavior on border.color { ColorAnimation { duration: Style.duration(110) } }
 
-      // Subtle light-facing top edge hairline for material separation.
+      // Delicate upper glass sheen when frosted vapor backdrop is active.
+      Rectangle {
+        anchors.fill: parent
+        radius: parent.radius
+        visible: cardDelegate.blurActive
+        gradient: Gradient {
+          GradientStop {
+            position: 0.0
+            color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.055)
+          }
+          GradientStop { position: 0.45; color: "transparent" }
+        }
+      }
+
+      // Crisp light-facing top specular hairline for sculpted glass separation.
       Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
@@ -320,7 +336,8 @@ Item {
         anchors.leftMargin: parent.radius
         anchors.rightMargin: parent.radius
         height: 1
-        color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.08)
+        color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
+                       cardDelegate.blurActive ? 0.16 : 0.08)
         opacity: cardDelegate.trackP
       }
 
