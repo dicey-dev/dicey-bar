@@ -217,7 +217,7 @@ TestCase {
         // Panel mode empty and single-item waterfall modes.
         compare(IslandModel.modeFor(true, 0, false, true), "empty")
         compare(IslandModel.modeFor(true, 1, true, true), "open")
-        compare(IslandModel.targetWidth("empty", 120, 1920, 1.0), 380)
+        compare(IslandModel.targetWidth("empty", 120, 1920, 1.0), 420)
 
         // Meniscus fraction + unseen tracking.
         compare(IslandModel.meniscusFraction(0), 0)
@@ -475,6 +475,8 @@ class NotificationIslandTest(unittest.TestCase):
                 "function dismissIsland(key, keepOpen)",
                 "function dismissGroup(keys)",
                 "function clearAllNotifications()",
+                "function setNotificationBackdropBlur(enabled)",
+                "function toggleNotificationBackdropBlur()",
                 "function activateIsland(key)",
                 "function setIslandHovered(window, hovered)",
             )
@@ -489,6 +491,21 @@ Item {{
     property bool islandEnabled: true
     property bool barHidden: false
     property bool vertical: false
+    property var barConfig: ({{}})
+    property var _backdropBlurOverride: undefined
+    readonly property bool notificationBackdropBlur: _backdropBlurOverride !== undefined
+        ? !!_backdropBlurOverride
+        : !!(barConfig && barConfig.notificationBackdropBlur === true)
+    property bool _backdropBlurRuleApplied: false
+    property var mutatedConfigs: []
+    property var shell: QtObject {{
+        function mutateShellConfig(fn) {{
+            var cfg = {{ bar: {{}} }}
+            fn(cfg)
+            root.mutatedConfigs.push(cfg)
+        }}
+    }}
+    function syncBackdropBlurRule() {{ _backdropBlurRuleApplied = true }}
     property var islandInbox: []
     property var islandSeenKeys: ({{}})
     property var islandItem: null
@@ -539,6 +556,7 @@ Item {{
     QtObject {{
         id: utilMock
         function execArgv(argv) {{ root.invokedArgs.push(argv) }}
+        function isPlainObject(v) {{ return !!v && typeof v === "object" && !Array.isArray(v) }}
     }}
 
     QtObject {{
@@ -548,7 +566,7 @@ Item {{
 
     function focusedScreenName() {{ return "DP-1" }}
 
-    {fns.replace("Util.execArgv", "utilMock.execArgv").replace("Quickshell.screens", "qsMock.screens")}
+    {fns.replace("Util.", "utilMock.").replace("Quickshell.screens", "qsMock.screens")}
 
     TestCase {{
         name: "BarIslandStateMachine"
@@ -671,6 +689,16 @@ Item {{
             verify(root.islandExpanded)
             compare(root.islandStack.length, 1)
             compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 0)
+
+            // One-click backdrop blur toggle updates state and persists to shell.json.
+            verify(!root.notificationBackdropBlur)
+            root.toggleNotificationBackdropBlur()
+            verify(root.notificationBackdropBlur)
+            compare(root.mutatedConfigs.length, 1)
+            compare(root.mutatedConfigs[0].bar.notificationBackdropBlur, true)
+            root.toggleNotificationBackdropBlur()
+            verify(!root.notificationBackdropBlur)
+            compare(root.mutatedConfigs[1].bar.notificationBackdropBlur, false)
             root.closeIsland()
         }}
 
@@ -791,6 +819,7 @@ Item {
         property bool islandPanelMode: false
         property int islandCloseSerial: 0
         property bool islandDnd: false
+        property bool notificationBackdropBlur: false
         property string islandScreen: "DP-1"
         property int islandSerial: 0
         property var activated: []
@@ -841,6 +870,7 @@ Item {
             islandCloseSerial++
         }
         function toggleDnd() { islandDnd = !islandDnd }
+        function toggleNotificationBackdropBlur() { notificationBackdropBlur = !notificationBackdropBlur }
         function finishClosePanel() {
             finishCloseCalls++
             islandPanelMode = false
@@ -1117,7 +1147,7 @@ Item {
             verify(!island.mapped)
             Style.reduceMotion = true
 
-            // Empty panel summon opens compact 380px pill.
+            // Empty panel summon opens compact 420px pill and supports 'b' blur toggle.
             mockBar.islandStack = []
             mockBar.islandItem = null
             mockBar.islandPanelMode = true
@@ -1126,7 +1156,10 @@ Item {
             wait(40)
             verify(island.open)
             compare(island.mode, "empty")
-            compare(island.layoutWidth, 380)
+            compare(island.layoutWidth, 420)
+            verify(!mockBar.notificationBackdropBlur)
+            keyClick(Qt.Key_B)
+            verify(mockBar.notificationBackdropBlur)
             keyClick(Qt.Key_Escape)
             wait(80)
             verify(!island.open)
@@ -1154,14 +1187,125 @@ Item {
         daemon = DAEMON.read_text()
         service = SERVICE.read_text()
         backdrop = BACKDROP.read_text()
+        bar_src = BAR.read_text()
         self.assertNotIn("PanelWindow", daemon)
         self.assertIn("NotificationServer", daemon)
         self.assertIn("function keyboard(): string", daemon)
         self.assertIn("function toggle(): string", daemon)
         self.assertIn("dicey-bar-notification-backdrop", backdrop)
+        self.assertIn("Toggle notification waterfall", bar_src)
+        self.assertIn("releaseNotificationShortcuts", bar_src)
+        # S1: gesture ownership must verify exact "ok" reply from hyprctl eval,
+        # never assuming pcall catches Hyprland's non-throwing configError.
+        self.assertIn(r'[[ $gesture_out == \"ok\" ]]', bar_src)
+        self.assertNotIn("local ok = pcall(function() hl.gesture", bar_src)
+        # S2: shortcut registration must defer until hostReady and serialize
+        # via detached flock + monotonic sequence (never killed mid-registration).
+        sync_block = extract_qml_function(bar_src, "function syncNotificationShortcuts()")
+        run_block = extract_qml_function(bar_src, "function _runNotificationShortcutSync(want)")
+        self.assertIn("if (!hostReady) return", sync_block)
+        self.assertIn("flock -x 9", run_block)
+        self.assertIn("Util.execArgv", run_block)
         self.assertIn("hostNotificationsDisabled", service)
         self.assertIn("applyingShellConfig", service)
         self.assertIn("bar.notificationService", DND.read_text())
+
+    def test_runtime_shortcuts_flock_serializes_unload_during_registration(self):
+        """Running release concurrently while registration is in flight—or
+        scheduled before an older registration—must never leak shortcuts or
+        delete pre-existing user gestures."""
+        bar_src = BAR.read_text()
+        idx = bar_src.index('"dicey-notif-shortcuts-sync"')
+        start = bar_src.rindex('"bash", "-c",', 0, idx)
+        chunk = bar_src[start:idx]
+        parts = re.findall(r'"((?:[^"\\]|\\.)*)"', chunk)[2:]
+        sync_script = "".join(bytes(p, "utf-8").decode("unicode_escape") for p in parts)
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            state_file = tmp / "hypr_state.json"
+            lock_file = tmp / "shortcuts.lock"
+            seq_file = tmp / "shortcuts.seq"
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            fake_hyprctl = fake_bin / "hyprctl"
+            fake_hyprctl.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys, time\n"
+                "sf = os.environ['FAKE_HYPR_STATE']\n"
+                "st = json.load(open(sf))\n"
+                "if sys.argv[1] == 'binds':\n"
+                "    if st.get('bind_super_n'):\n"
+                "        print('bind\\n\\tmodmask: 64\\n\\tkey: N\\n')\n"
+                "    sys.exit(0)\n"
+                "expr = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+                "if 'hl.bind(' in expr:\n"
+                "    if not st['own_bind']:\n"
+                "        st['bind_super_n'] = True\n"
+                "        json.dump(st, open(sf, 'w'))\n"
+                "        time.sleep(float(os.environ.get('FAKE_BIND_DELAY', '0')))\n"
+                "    print('ok')\n"
+                "elif '_G._dicey_notif_bind = true' in expr:\n"
+                "    st['own_bind'] = True\n"
+                "    json.dump(st, open(sf, 'w'))\n"
+                "    print('ok')\n"
+                "elif 'hl.gesture(' in expr and 'unset' not in expr:\n"
+                "    if st.get('gesture_up') and not st['own_gesture']:\n"
+                "        print('error: hl.gesture: Gesture will be overshadowed')\n"
+                "        sys.exit(0)\n"
+                "    st['gesture_up'] = True\n"
+                "    json.dump(st, open(sf, 'w'))\n"
+                "    print('ok')\n"
+                "elif '_G._dicey_notif_gesture = true' in expr:\n"
+                "    st['own_gesture'] = True\n"
+                "    json.dump(st, open(sf, 'w'))\n"
+                "    print('ok')\n"
+                "elif 'hl.unbind' in expr:\n"
+                "    if st['own_bind']:\n"
+                "        st['own_bind'] = False\n"
+                "        st['bind_super_n'] = False\n"
+                "    if st['own_gesture']:\n"
+                "        st['own_gesture'] = False\n"
+                "        st['gesture_up'] = False\n"
+                "    json.dump(st, open(sf, 'w'))\n"
+                "    print('ok')\n"
+            )
+            fake_hyprctl.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+                "FAKE_HYPR_STATE": str(state_file),
+                "FAKE_BIND_DELAY": "0.15",
+            }
+            import json, time
+
+            # Case 1: Unload starts mid-registration (after hl.bind, before own_bind=true).
+            state_file.write_text('{"bind_super_n":false,"own_bind":false,"gesture_up":false,"own_gesture":false}')
+            p_on = subprocess.Popen(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env)
+            time.sleep(0.05)
+            p_off = subprocess.Popen(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100002", "0"], env=env)
+            self.assertEqual(p_on.wait(timeout=5), 0)
+            self.assertEqual(p_off.wait(timeout=5), 0)
+            final = json.loads(state_file.read_text())
+            self.assertFalse(final["bind_super_n"], "SUPER+N leaked after unload during registration")
+            self.assertFalse(final["gesture_up"], "4-finger UP leaked after unload during registration")
+
+            # Case 2: Out-of-order scheduling (newer release runs before stale enable).
+            state_file.write_text('{"bind_super_n":false,"own_bind":false,"gesture_up":false,"own_gesture":false}')
+            env["FAKE_BIND_DELAY"] = "0"
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200002", "0"], env=env, check=True)
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200001", "1"], env=env, check=True)
+            final_ooo = json.loads(state_file.read_text())
+            self.assertFalse(final_ooo["bind_super_n"], "Stale enable recreated SUPER+N after newer release")
+            self.assertFalse(final_ooo["gesture_up"], "Stale enable recreated 4-finger UP after newer release")
+
+            # Case 3: Pre-existing user 4-finger UP gesture is never deleted on unload.
+            state_file.write_text('{"bind_super_n":false,"own_bind":false,"gesture_up":true,"own_gesture":false}')
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300001", "1"], env=env, check=True)
+            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300002", "0"], env=env, check=True)
+            final2 = json.loads(state_file.read_text())
+            self.assertTrue(final2["gesture_up"], "Pre-existing user 4-finger UP gesture was deleted")
+            self.assertFalse(final2["bind_super_n"])
 
     def test_service_applies_full_config_before_reconciling_and_reconciles_after_cooldown(self):
         service = SERVICE.read_text()

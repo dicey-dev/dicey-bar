@@ -932,7 +932,10 @@ Item {
     }
   }
 
-  onBarConfigChanged: applyBarConfig()
+  onBarConfigChanged: {
+    _backdropBlurOverride = undefined
+    applyBarConfig()
+  }
 
   function layoutEntries(region) {
     var serial = barConfigSerial
@@ -1132,7 +1135,10 @@ Item {
 
   Component.onCompleted: {
     applyBarConfig()
-    syncBackdropBlurRule()
+    if (hostReady) {
+      syncBackdropBlurRule()
+      syncNotificationShortcuts()
+    }
   }
 
   function adjustCenterRevealHeld(delta) {
@@ -2298,7 +2304,12 @@ Item {
   // live.json snapshot read-only without starting a second server.
   // `bar.notificationIsland: false` in shell.json turns the island off.
   readonly property bool islandEnabled: !(Util.isPlainObject(barConfig) && barConfig.notificationIsland === false)
-  readonly property bool notificationBackdropBlur: !!(Util.isPlainObject(barConfig) && barConfig.notificationBackdropBlur === true)
+  readonly property bool notificationShortcutsEnabled: islandEnabled
+    && !(Util.isPlainObject(barConfig) && barConfig.notificationShortcuts === false)
+  property var _backdropBlurOverride: undefined
+  readonly property bool notificationBackdropBlur: _backdropBlurOverride !== undefined
+    ? !!_backdropBlurOverride
+    : !!(Util.isPlainObject(barConfig) && barConfig.notificationBackdropBlur === true)
   readonly property var notificationService: notificationServiceItem.serverActive
     ? notificationServiceItem
     : (root.shell ? root.shell.firstPartyServiceFor("omarchy.notifications") : null)
@@ -2322,15 +2333,116 @@ Item {
   property int islandHostCount: -1
   property var islandHovered: []
   property bool _backdropBlurRuleApplied: false
+  property bool _shortcutsEverSynced: false
+  property int _shortcutSeq: 0
 
+  onHostReadyChanged: {
+    if (!hostReady) return
+    syncBackdropBlurRule()
+    syncNotificationShortcuts()
+  }
   onNotificationBackdropBlurChanged: syncBackdropBlurRule()
+  onNotificationShortcutsEnabledChanged: syncNotificationShortcuts()
+
+  function setNotificationBackdropBlur(enabled) {
+    var next = !!enabled
+    _backdropBlurOverride = next
+    if (root.shell && typeof root.shell.mutateShellConfig === "function") {
+      root.shell.mutateShellConfig(function(config) {
+        if (!Util.isPlainObject(config.bar)) config.bar = {}
+        config.bar.notificationBackdropBlur = next
+      })
+    }
+    if (next) syncBackdropBlurRule()
+  }
+
+  function toggleNotificationBackdropBlur() {
+    setNotificationBackdropBlur(!notificationBackdropBlur)
+  }
 
   function syncBackdropBlurRule() {
-    if (!notificationBackdropBlur || _backdropBlurRuleApplied) return
+    if (!hostReady || !notificationBackdropBlur || _backdropBlurRuleApplied) return
     _backdropBlurRuleApplied = true
     Util.execArgv(["hyprctl", "eval",
       'hl.layer_rule({ match = { namespace = "^dicey-bar-notification-backdrop$" }, blur = true, ignore_alpha = 0.05 })'])
   }
+
+  readonly property string _shortcutLockPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-shortcuts.lock"
+  readonly property string _shortcutSeqPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-shortcuts.seq"
+
+  function _nextShortcutSeq() {
+    _shortcutSeq += 1
+    return String(Date.now()) + String(10000 + (_shortcutSeq % 90000))
+  }
+
+  // Register or release collision-free SUPER+N (visible in Omarchy's SUPER+K
+  // keybindings menu) and 4-finger swipe UP live in Hyprland without editing
+  // user config files. Deferred until hostReady so notificationShortcuts:false
+  // is honored; detached scripts serialize on one flock and drop stale ops via
+  // a monotonic sequence so teardown/opt-out can never race with registration.
+  function _runNotificationShortcutSync(want) {
+    Util.execArgv(["bash", "-c",
+      "lock=$1; seqfile=$2; seq=$3; want=$4\n" +
+      "exec 9>\"$lock\" 2>/dev/null && flock -x 9 || true\n" +
+      "prev=$(cat \"$seqfile\" 2>/dev/null || echo 0)\n" +
+      "if [[ $prev =~ ^[0-9]+$ && $seq =~ ^[0-9]+$ ]] && (( 10#$seq < 10#$prev )); then exit 0; fi\n" +
+      "printf '%s\\n' \"$seq\" >\"$seqfile\"\n" +
+      "if [[ $want == 1 ]]; then\n" +
+      "  has_super_n=$(hyprctl binds 2>/dev/null | awk '\n" +
+      "    /^bind/ { if (m == 64 && tolower(k) == \"n\") found=1; m=\"\"; k=\"\"; next }\n" +
+      "    /^\\tmodmask: / { m=$2 }\n" +
+      "    /^\\tkey: / { k=$NF }\n" +
+      "    END { if (m == 64 && tolower(k) == \"n\") found=1; print found ? 1 : 0 }\n" +
+      "  ')\n" +
+      "  if [[ $has_super_n == 0 ]]; then\n" +
+      "    bind_out=$(hyprctl eval 'if not _G._dicey_notif_bind then hl.bind(\"SUPER + N\", hl.dsp.global(\"dicey:notifications.toggle\"), { description = \"Toggle notification waterfall\" }) end' 2>&1 || true)\n" +
+      "    if [[ $bind_out == \"ok\" ]]; then\n" +
+      "      hyprctl eval '_G._dicey_notif_bind = true' >/dev/null 2>&1 || true\n" +
+      "    fi\n" +
+      "  fi\n" +
+      "  gesture_out=$(hyprctl eval 'if not _G._dicey_notif_gesture then hl.gesture({ fingers = 4, direction = \"up\", action = function() hl.dispatch(hl.dsp.global(\"dicey:notifications.toggle\")) end }) end' 2>&1 || true)\n" +
+      "  if [[ $gesture_out == \"ok\" ]]; then\n" +
+      "    hyprctl eval '_G._dicey_notif_gesture = true' >/dev/null 2>&1 || true\n" +
+      "  fi\n" +
+      "else\n" +
+      "  hyprctl eval 'if _G._dicey_notif_bind then _G._dicey_notif_bind = nil; pcall(hl.unbind, \"SUPER + N\") end; if _G._dicey_notif_gesture then _G._dicey_notif_gesture = nil; pcall(hl.gesture, { fingers = 4, direction = \"up\", action = \"unset\" }) end' >/dev/null 2>&1 || true\n" +
+      "fi\n",
+      "dicey-notif-shortcuts-sync",
+      _shortcutLockPath,
+      _shortcutSeqPath,
+      _nextShortcutSeq(),
+      want ? "1" : "0"])
+  }
+
+  function syncNotificationShortcuts() {
+    if (!hostReady) return
+    if (notificationShortcutsEnabled) {
+      _shortcutsEverSynced = true
+      _runNotificationShortcutSync(true)
+    } else if (_shortcutsEverSynced) {
+      _shortcutsEverSynced = false
+      _runNotificationShortcutSync(false)
+    }
+  }
+
+  function releaseNotificationShortcuts() {
+    if (!_shortcutsEverSynced) return
+    _shortcutsEverSynced = false
+    _runNotificationShortcutSync(false)
+  }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event && event.name === "configreloaded") {
+        root._backdropBlurRuleApplied = false
+        root.syncBackdropBlurRule()
+        root.syncNotificationShortcuts()
+      }
+    }
+  }
+
+  Component.onDestruction: releaseNotificationShortcuts()
 
   // Collision-free Hyprland GlobalShortcut for 4-finger swipe UP or SUPER+N.
   // qmllint disable unresolved-type required

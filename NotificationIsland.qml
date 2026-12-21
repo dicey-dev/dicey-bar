@@ -26,6 +26,7 @@ PanelWindow {
 
   readonly property bool barPanelMode: !!(bar && bar.islandPanelMode)
   readonly property bool barDnd: !!(bar && bar.islandDnd)
+  readonly property bool barBackdropBlur: !!(bar && bar.notificationBackdropBlur)
   readonly property bool onThisScreen: bar && (bar.islandItem !== null || barPanelMode)
     && screenName !== "" && bar.islandScreen === screenName
   readonly property bool wanted: onThisScreen && bar.islandEnabled && !bar.barHidden && !bar.vertical
@@ -614,6 +615,9 @@ PanelWindow {
         if (event.key === Qt.Key_M && typeof island.bar.toggleDnd === "function") {
           island.bar.toggleDnd()
           event.accepted = true
+        } else if (event.key === Qt.Key_B && typeof island.bar.toggleNotificationBackdropBlur === "function") {
+          island.bar.toggleNotificationBackdropBlur()
+          event.accepted = true
         }
         return
       }
@@ -643,6 +647,9 @@ PanelWindow {
         event.accepted = true
       } else if (event.key === Qt.Key_M && typeof island.bar.toggleDnd === "function") {
         island.bar.toggleDnd()
+        event.accepted = true
+      } else if (event.key === Qt.Key_B && typeof island.bar.toggleNotificationBackdropBlur === "function") {
+        island.bar.toggleNotificationBackdropBlur()
         event.accepted = true
       }
     }
@@ -868,6 +875,34 @@ PanelWindow {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             onClicked: if (typeof island.bar.toggleDnd === "function") island.bar.toggleDnd()
+          }
+        }
+
+        Rectangle {
+          visible: typeof island.bar.toggleNotificationBackdropBlur === "function"
+          anchors.verticalCenter: parent.verticalCenter
+          width: emptyBlurText.implicitWidth + Style.space(14)
+          height: Style.space(24)
+          radius: Style.space(6)
+          color: island.barBackdropBlur
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2)
+            : Qt.rgba(island.bar.foreground.r, island.bar.foreground.g, island.bar.foreground.b, 0.08)
+
+          Text {
+            id: emptyBlurText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "Blur"
+            color: island.barBackdropBlur ? Commons.Color.accent : island.bar.foreground
+            font.family: island.bar.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: island.barBackdropBlur
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (typeof island.bar.toggleNotificationBackdropBlur === "function") island.bar.toggleNotificationBackdropBlur()
           }
         }
 
@@ -1431,6 +1466,41 @@ PanelWindow {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: if (island.clickable && typeof island.bar.toggleDnd === "function") island.bar.toggleDnd()
+          }
+        }
+
+        // One-click backdrop blur toggle persisted to shell.json
+        Rectangle {
+          visible: typeof island.bar.toggleNotificationBackdropBlur === "function"
+          anchors.verticalCenter: parent.verticalCenter
+          width: blurDockText.implicitWidth + Style.space(12)
+          height: Style.space(22)
+          radius: height / 2
+          color: island.barBackdropBlur
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
+            : (blurDockHover.containsMouse
+                ? Qt.rgba(island.bar.foreground.r, island.bar.foreground.g, island.bar.foreground.b, 0.12)
+                : Qt.rgba(island.bar.foreground.r, island.bar.foreground.g, island.bar.foreground.b, 0.06))
+
+          Text {
+            id: blurDockText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "Blur"
+            color: island.barBackdropBlur
+              ? Commons.Color.accent
+              : Qt.rgba(island.bar.foreground.r, island.bar.foreground.g, island.bar.foreground.b, 0.78)
+            font.family: island.bar.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: island.barBackdropBlur
+          }
+
+          MouseArea {
+            id: blurDockHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (island.clickable && typeof island.bar.toggleNotificationBackdropBlur === "function") island.bar.toggleNotificationBackdropBlur()
           }
         }
 
