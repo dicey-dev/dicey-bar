@@ -1045,15 +1045,50 @@ Item {
             var ovDots = findChildByProp(stDels[2], "objectName", "groupOverflowIndicator")
             verify(ovDots !== null && ovDots.visible)
 
-            // Expand 2-item group above remaining groups: every delegate seam stays
-            // exact (next.y === prev.y + prev.height) with zero overlap!
+            // Expand 2-item group above remaining groups: FLIP visualContent glides
+            // smoothly (non-zero offset mid-flight) while ListView delegate y seams
+            // stay exact (next.y === prev.y + prev.height) with zero overlap!
             ctrl.expandGroup("zen2")
-            wait(300)
+            wait(30)
+            var midDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
+            midDels.sort(function(a, b) { return a.index - b.index })
+            compare(midDels.length, 5)
+            // Displaced slack3 delegate should actively be gliding visually via FLIP.
+            verify(Math.abs(midDels[2]._glideOffsetY) > 1)
+            wait(280)
             var expDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
             expDels.sort(function(a, b) { return a.index - b.index })
             compare(expDels.length, 5)
             for (var si = 0; si + 1 < expDels.length; si++) {
                 compare(Math.round(expDels[si + 1].y), Math.round(expDels[si].y + expDels[si].height))
+                compare(Math.round(expDels[si]._glideOffsetY), 0)
+            }
+            compare(Math.round(expDels[expDels.length - 1]._glideOffsetY), 0)
+
+            // Large 15-item group expansion + scroll to bottom: zero overlap across all 18 rows.
+            ctrl.requestClose("escape")
+            wait(420)
+            var largeRows = []
+            for (var t15 = 0; t15 < 15; t15++)
+                largeRows.push(item("lt" + t15, "T3 Code Nightly", "Thread completed", "Task " + t15, 1, { groupKey: "t3big" }))
+            for (var s7 = 0; s7 < 7; s7++)
+                largeRows.push(item("ls" + s7, "Screenshot", "Screenshot saved", "696 x 133", 1, { groupKey: "shot7" }))
+            for (var z2 = 0; z2 < 2; z2++)
+                largeRows.push(item("lz" + z2, "Zen", "Account access", "Confirm attempt", 1, { groupKey: "zenbig" }))
+            largeRows.push(item("lc0", "Chrome", "Security monitor", "Line 1\nLine 2\nLine 3\nLine 4", 1, { groupKey: "chromebig" }))
+            mockInbox.rows = largeRows
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(460)
+            ctrl.expandGroup("t3big")
+            wait(320)
+            stFlick.contentY = Math.max(0, stFlick.contentHeight - stFlick.height)
+            wait(60)
+            var bigDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
+            bigDels.sort(function(a, b) { return a.index - b.index })
+            compare(bigDels.length, 18)
+            for (var bi = 0; bi + 1 < bigDels.length; bi++) {
+                compare(Math.round(bigDels[bi + 1].y), Math.round(bigDels[bi].y + bigDels[bi].height))
+                compare(Math.round(bigDels[bi]._glideOffsetY), 0)
             }
             ctrl.requestClose("escape")
             wait(420)
