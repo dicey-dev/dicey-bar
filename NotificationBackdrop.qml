@@ -1,61 +1,42 @@
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import QtQuick
 import qs.Commons
 
-// Full-screen click-outside catcher and optional lush frosted-glass backdrop
-// shown ONLY while the notification waterfall panel is open (never for passive
-// toasts). While mapped with `bar.notificationBackdropBlur` enabled, Bar.qml
-// elevates Hyprland's blur for `dicey-bar-notification-backdrop` and restores
-// the user's exact blur settings as soon as the backdrop unmaps.
+// Full-screen dismissal surface and native frosted-glass backdrop shown ONLY
+// while the notification center panel is mounted. Uses Wayland's native
+// `BackgroundEffect.blurRegion` paired with `HyprlandWindow.opacity` driven by
+// `controller.backdropProgress` so Hyprland smoothly dissolves the blur itself
+// in lockstep with the waterfall animation (no independent unmap timer).
 PanelWindow {
   id: backdrop
 
   required property var bar
+  required property var controller
+  required property var platform
   required property string screenName
-  property bool active: false
-  signal dismissed()
 
-  readonly property bool blurred: !!(bar && bar.notificationBackdropBlur)
+  readonly property bool onThisScreen: !!(controller && screenName !== "" && controller.screenName === screenName)
+  readonly property bool mounted: !!(controller && controller.panelMounted && onThisScreen)
+  readonly property bool blurActive: !!(controller && controller.backdropBlurEnabled && platform && platform.blurReady)
+  readonly property real targetOpacity: controller ? Math.max(0, Math.min(1, controller.backdropProgress)) : 0
 
-  property bool mapped: false
-  readonly property bool wantsLiveBlur: mapped && blurred
-
-  onActiveChanged: {
-    if (active) {
-      unmapTimer.stop()
-      mapped = true
-    } else if (Style.duration(1) === 0) {
-      mapped = false
-    } else {
-      unmapTimer.restart()
-    }
-  }
-
-  onWantsLiveBlurChanged: {
-    if (bar && typeof bar.setBackdropBlurActive === "function")
-      bar.setBackdropBlurActive(backdrop, wantsLiveBlur)
-  }
-
-  Component.onDestruction: {
-    unmapTimer.stop()
-    if (bar && typeof bar.setBackdropBlurActive === "function")
-      bar.setBackdropBlurActive(backdrop, false)
-  }
-
-  Timer {
-    id: unmapTimer
-    interval: Style.duration(240) + 30
-    onTriggered: if (!backdrop.active) backdrop.mapped = false
-  }
-
-  visible: mapped
+  visible: mounted
   color: "transparent"
   surfaceFormat.opaque: false
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.namespace: "dicey-bar-notification-backdrop"
   WlrLayershell.layer: WlrLayer.Top
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+  BackgroundEffect.blurRegion: blurActive ? fullRegion : null
+  HyprlandWindow.opacity: targetOpacity
+
+  Region {
+    id: fullRegion
+    item: backdropSurface
+  }
 
   anchors {
     top: true
@@ -64,37 +45,32 @@ PanelWindow {
     right: true
   }
 
-  // Subtle vertical frosted tint over Hyprland's 3-pass Gaussian blur.
+  // Constant subtle vertical scrim; overall surface opacity (including blur)
+  // is animated smoothly by HyprlandWindow.opacity above.
   Rectangle {
+    id: backdropSurface
     anchors.fill: parent
-    visible: backdrop.blurred && !!backdrop.bar
-    opacity: backdrop.active ? 1 : 0
+    color: "transparent"
     gradient: Gradient {
       GradientStop {
         position: 0.0
-        color: backdrop.bar
-          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.24)
+        color: backdrop.blurActive && backdrop.bar
+          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.18)
           : "transparent"
       }
       GradientStop {
         position: 1.0
-        color: backdrop.bar
-          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.14)
+        color: backdrop.blurActive && backdrop.bar
+          ? Qt.rgba(backdrop.bar.background.r, backdrop.bar.background.g, backdrop.bar.background.b, 0.10)
           : "transparent"
-      }
-    }
-    Behavior on opacity {
-      NumberAnimation {
-        duration: backdrop.active ? Style.duration(300) : Style.duration(220)
-        easing.type: backdrop.active ? Easing.Bezier : Easing.OutCubic
-        easing.bezierCurve: Style.easeOut
       }
     }
   }
 
   MouseArea {
     anchors.fill: parent
+    enabled: !!(backdrop.controller && backdrop.controller.panelActive)
     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-    onClicked: backdrop.dismissed()
+    onClicked: if (backdrop.controller) backdrop.controller.requestClose("outside")
   }
 }

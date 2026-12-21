@@ -1,0 +1,399 @@
+import QtQuick
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import ".."
+import "../NotificationIslandModel.js" as IslandModel
+
+// Individual notification card or collapsed group stack inside NotificationWaterfall.
+// Derives open/close cascade geometry from controller.progress (one reversible
+// master timeline) and renders calm resting surfaces with behind-card swipe reveal.
+Item {
+  id: cardDelegate
+  objectName: "waterfallCardDelegate"
+
+  required property var bar
+  required property var controller
+  required property var listView
+  required property int index
+  required property string entryId
+  required property string kind
+  required property string groupId
+  required property int groupCount
+  required property bool groupExpanded
+  required property bool isGroupLead
+  required property int groupMemberIndex
+  required property real gapAfter
+  required property string revision
+  required property real expandedWidth
+  required property real uniformCardHeight
+  required property real cardRadius
+  required property real cardPadX
+  required property bool compactLayout
+  required property real groupPeekRoom
+  required property real anchorStartWidth
+  required property real anchorStartHeight
+  required property real anchorStartRadius
+  required property bool blurActive
+  required property double nowSeconds
+  required property bool bottomBar
+
+  signal delegateCreated()
+  signal delegateDestroyed(var delegateRef)
+  signal swipeCommitted(var keys)
+
+  readonly property var entry: {
+    let _rev = revision
+    return listView && listView.entryMap ? (listView.entryMap[entryId] || null) : null
+  }
+  readonly property string itemKey: entry && entry.item ? entry.item.key : ""
+  function _deferDismissKeys(keys) {
+    let targetController = controller
+    if (!targetController || !keys || keys.length === 0) return
+    Qt.callLater(function() { targetController.commitDismissedKeys(keys) })
+  }
+
+  onItemKeyChanged: {
+    // When a retained slot (such as an expanded group's stable `"group:<id>"`
+    // lead) transitions to a different notification, defer any already-committed
+    // dismissal via the surviving controller so mutating inbox never re-enters
+    // displayEntries while syncEntryModel() is mid-update.
+    if (itemKey !== "" && (swipeDismissing || swipeDragging || Math.abs(swipeX) > 0.5)) {
+      swipeReleaseAnim.stop()
+      if (swipeDismissing && _pendingDismissKeys.length > 0) {
+        let keys = _pendingDismissKeys
+        _pendingDismissKeys = []
+        _deferDismissKeys(keys)
+      }
+      swipeDragging = false
+      swipeDismissing = false
+      swipeDir = 0
+      swipeX = 0
+    }
+  }
+  readonly property bool isCollapsedGroup: kind === "group"
+  readonly property bool critical: !!(entry && entry.item && entry.item.urgency === IslandModel.CRITICAL)
+  readonly property bool kbFocused: !!(controller && controller.keyboardActive && controller.focusedId === entryId)
+  readonly property real surfaceSlotHeight: uniformCardHeight + (isCollapsedGroup ? groupPeekRoom : 0)
+
+  // Viewport-relative rank so closing a scrolled list collapses the visible
+  // cards smoothly in place without jumping contentY back to the top.
+  readonly property real approxStep: Math.max(1, uniformCardHeight + Style.space(10))
+  readonly property int visibleRank: {
+    if (!listView) return index
+    let rel = bottomBar
+      ? (listView.contentY + listView.height) - (y + surfaceSlotHeight)
+      : (y - listView.contentY)
+    return Math.max(0, Math.round(rel / approxStep))
+  }
+  readonly property bool isVisualAnchor: visibleRank === 0
+
+  readonly property real masterP: controller ? controller.progress : 1
+  readonly property real trackP: isVisualAnchor
+    ? (controller ? controller.anchorProgress : 1)
+    : IslandModel.cardProgress(masterP, visibleRank)
+
+  readonly property real boundedTravel: isVisualAnchor
+    ? 0
+    : Math.min(Style.space(96), visibleRank * Style.space(48))
+
+  // Two-finger horizontal swipe-to-dismiss state (direct 1:1 during drag;
+  // explicit NumberAnimation on release/commit capturing exact keys).
+  property real swipeX: 0
+  property bool swipeDragging: false
+  property bool swipeDismissing: false
+  property int swipeDir: 0
+  property var _pendingDismissKeys: []
+  readonly property real swipeThreshold: Math.min(Style.space(110), expandedWidth * 0.22)
+  readonly property bool swipeArmed: Math.abs(swipeX) >= swipeThreshold
+  readonly property real swipeFade: swipeDismissing
+    ? Math.max(0, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth + Style.space(48)))
+    : Math.max(0.28, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth * 0.72))
+
+  function applySwipeDelta(dx) {
+    if (swipeDismissing || !controller || !controller.panelActive) return false
+    swipeReleaseAnim.stop()
+    swipeDragging = true
+    let maxSlide = expandedWidth + Style.space(64)
+    // Gentle resistance beyond 75% of threshold so the threshold snap feels tactile.
+    let effectiveDx = Math.abs(swipeX) > swipeThreshold * 0.75 ? dx * 0.8 : dx
+    swipeX = Math.max(-maxSlide, Math.min(maxSlide, swipeX + effectiveDx))
+    if (Math.abs(swipeX) >= swipeThreshold) {
+      commitSwipeDismiss(swipeX >= 0 ? 1 : -1)
+      return true
+    }
+    return false
+  }
+
+  function cancelSwipe() {
+    if (swipeDismissing) return
+    swipeDragging = false
+    let dur = Style.duration(200)
+    if (dur <= 0 || Math.abs(swipeX) < 0.5) {
+      swipeReleaseAnim.stop()
+      swipeX = 0
+      return
+    }
+    swipeReleaseAnim.stop()
+    swipeReleaseAnim.from = swipeX
+    swipeReleaseAnim.to = 0
+    swipeReleaseAnim.duration = dur
+    swipeReleaseAnim.start()
+  }
+
+  function commitSwipeDismiss(dir) {
+    if (swipeDismissing) return
+    swipeDragging = false
+    swipeDir = dir >= 0 ? 1 : -1
+    swipeDismissing = true
+    // Capture exact notification keys at commit time so async animations can
+    // never dismiss a replacement row.
+    let keys = []
+    if (entry) {
+      if (entry.kind === "group" && entry.items && entry.items.length > 0) {
+        keys = entry.items.map(function(m) { return m.key })
+      } else if (entry.item && entry.item.key) {
+        keys = [entry.item.key]
+      }
+    }
+    _pendingDismissKeys = keys
+    let targetX = swipeDir * (expandedWidth + Style.space(56))
+    let dur = Style.duration(210)
+    if (dur <= 0) {
+      swipeX = targetX
+      _finishSwipeDismiss()
+      return
+    }
+    swipeReleaseAnim.stop()
+    swipeReleaseAnim.from = swipeX
+    swipeReleaseAnim.to = targetX
+    swipeReleaseAnim.duration = dur
+    swipeReleaseAnim.start()
+  }
+
+  function _finishSwipeDismiss() {
+    let keys = _pendingDismissKeys
+    _pendingDismissKeys = []
+    if (keys && keys.length > 0) swipeCommitted(keys)
+  }
+
+  NumberAnimation {
+    id: swipeReleaseAnim
+    target: cardDelegate
+    property: "swipeX"
+    easing.type: Easing.Bezier
+    easing.bezierCurve: Style.easeOut
+    onFinished: {
+      if (cardDelegate.swipeDismissing) cardDelegate._finishSwipeDismiss()
+    }
+  }
+
+  Component.onCompleted: delegateCreated()
+  Component.onDestruction: {
+    swipeReleaseAnim.stop()
+    if (swipeDismissing && _pendingDismissKeys.length > 0) {
+      let keys = _pendingDismissKeys
+      _pendingDismissKeys = []
+      _deferDismissKeys(keys)
+    }
+    delegateDestroyed(cardDelegate)
+  }
+
+  z: -visibleRank
+  width: listView ? listView.width : expandedWidth
+  height: surfaceSlotHeight + gapAfter
+
+  // Subtle behind-card dismissal reveal strip visible only while swiping.
+  Rectangle {
+    id: swipeRevealStrip
+    visible: Math.abs(cardDelegate.swipeX) > 2
+    width: cardDelegate.expandedWidth
+    height: cardDelegate.uniformCardHeight
+    x: Math.round((parent.width - width) / 2)
+    y: cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.groupPeekRoom : 0
+    radius: cardDelegate.cardRadius
+    color: cardDelegate.swipeArmed
+      ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.18)
+      : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.06)
+    border.width: 1
+    border.color: cardDelegate.swipeArmed
+      ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.40)
+      : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.12)
+    opacity: Math.min(1, Math.abs(cardDelegate.swipeX) / Math.max(1, cardDelegate.swipeThreshold * 0.65))
+      * (cardDelegate.swipeDismissing ? cardDelegate.swipeFade : 1)
+
+    Text {
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.left: cardDelegate.swipeX >= 0 ? parent.left : undefined
+      anchors.right: cardDelegate.swipeX < 0 ? parent.right : undefined
+      anchors.leftMargin: Style.space(18)
+      anchors.rightMargin: Style.space(18)
+      textFormat: Text.PlainText
+      text: cardDelegate.isCollapsedGroup
+        ? ("Dismiss " + cardDelegate.groupCount)
+        : "Dismiss"
+      color: cardDelegate.swipeArmed
+        ? Commons.Color.urgent
+        : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.70)
+      font.family: cardDelegate.bar.fontFamily
+      font.pixelSize: Style.font.caption
+      font.bold: cardDelegate.swipeArmed
+    }
+  }
+
+  // Unified motion layer moves the card surface and collapsed group peek edges together.
+  Item {
+    id: cardMotionLayer
+    width: cardDelegate.expandedWidth
+    height: cardDelegate.surfaceSlotHeight
+    x: Math.round((parent.width - width) / 2)
+    y: 0
+    opacity: (cardDelegate.isVisualAnchor ? 1 : cardDelegate.trackP) * cardDelegate.swipeFade
+    scale: cardDelegate.isVisualAnchor ? 1 : (0.95 + 0.05 * cardDelegate.trackP)
+    transform: [
+      Translate { x: cardDelegate.swipeX },
+      Translate {
+        y: cardDelegate.isVisualAnchor
+          ? 0
+          : (1 - cardDelegate.trackP) * (cardDelegate.bottomBar ? 1 : -1) * cardDelegate.boundedTravel
+      }
+    ]
+
+    // Subtle stacked peek edges beneath collapsed group cards.
+    Repeater {
+      model: cardDelegate.isCollapsedGroup ? 2 : 0
+
+      Rectangle {
+        required property int index
+        readonly property int depth: index + 1
+        z: -depth
+        visible: cardDelegate.trackP > 0.25
+        opacity: Math.max(0, Math.min(0.92, (cardDelegate.trackP - 0.25) / 0.55))
+        width: Math.max(1, cardSurface.width - 2 * Style.space(10) * depth)
+        height: cardSurface.height
+        x: Math.round((parent.width - width) / 2)
+        y: cardSurface.y + (cardDelegate.bottomBar ? -1 : 1) * Style.space(5) * depth
+        radius: cardSurface.radius
+        color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
+                       cardDelegate.blurActive ? 0.86 : 0.96)
+        border.width: 1
+        border.color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
+                              0.12 - 0.03 * depth)
+      }
+    }
+
+    Rectangle {
+      id: cardSurface
+      objectName: "waterfallCardSurface"
+      width: cardDelegate.isVisualAnchor
+        ? Math.round(cardDelegate.anchorStartWidth + (cardDelegate.expandedWidth - cardDelegate.anchorStartWidth) * cardDelegate.trackP)
+        : cardDelegate.expandedWidth
+      height: cardDelegate.isVisualAnchor
+        ? Math.round(cardDelegate.anchorStartHeight + (cardDelegate.uniformCardHeight - cardDelegate.anchorStartHeight) * cardDelegate.trackP)
+        : cardDelegate.uniformCardHeight
+      x: Math.round((parent.width - width) / 2)
+      y: cardDelegate.isVisualAnchor && cardDelegate.bottomBar
+        ? (parent.height - height)
+        : (cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.groupPeekRoom : 0)
+      radius: cardDelegate.isVisualAnchor
+        ? (cardDelegate.anchorStartRadius + (cardDelegate.cardRadius - cardDelegate.anchorStartRadius) * cardDelegate.trackP)
+        : cardDelegate.cardRadius
+      color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
+                     cardDelegate.blurActive ? 0.91 : 1.0)
+      border.width: cardDelegate.kbFocused ? Math.max(2, Style.space(2)) : 1
+      border.color: cardDelegate.kbFocused
+        ? Commons.Color.accent
+        : (cardDelegate.critical
+            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.70)
+            : (cardHover.hovered
+                ? Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.24)
+                : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.14)))
+      clip: true
+
+      Behavior on border.color { ColorAnimation { duration: Style.duration(110) } }
+
+      // Subtle light-facing top edge hairline for material separation.
+      Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: parent.radius
+        anchors.rightMargin: parent.radius
+        height: 1
+        color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.08)
+        opacity: cardDelegate.trackP
+      }
+
+      // Calm hover / press surface lift (no heavy accent stripe on ordinary cards).
+      Rectangle {
+        anchors.fill: parent
+        radius: parent.radius
+        color: cardDelegate.critical ? Commons.Color.urgent : cardDelegate.bar.foreground
+        opacity: cardPointer.pressed
+          ? 0.08
+          : (cardHover.hovered ? 0.045 : (cardDelegate.critical ? 0.04 : 0))
+        Behavior on opacity { NumberAnimation { duration: Style.duration(90) } }
+      }
+
+      // Parent HoverHandler stays hovered even while pointer is over child buttons.
+      HoverHandler {
+        id: cardHover
+        enabled: !!(cardDelegate.controller && cardDelegate.controller.panelActive)
+      }
+
+      MouseArea {
+        id: cardPointer
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: function(mouse) {
+          if (!cardDelegate.controller || !cardDelegate.controller.panelActive || cardDelegate.swipeDismissing)
+            return
+          if (mouse.button === Qt.LeftButton)
+            cardDelegate.controller.activateEntry(cardDelegate.entry)
+          else
+            cardDelegate.controller.dismissEntry(cardDelegate.entry)
+        }
+      }
+
+      // Inner content stays fixed at expandedWidth so text never reflows while
+      // card #0 morphs from/to the resting clock pill.
+      Item {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: parent.verticalCenter
+        width: cardDelegate.expandedWidth
+        height: cardDelegate.uniformCardHeight
+        opacity: cardDelegate.isVisualAnchor
+          ? IslandModel.easeOutCubic(IslandModel.segment(cardDelegate.trackP, 0.35, 0.90))
+          : 1
+
+        NotificationIslandCard {
+          id: entryCardBody
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: cardDelegate.cardPadX
+          anchors.rightMargin: cardDelegate.cardPadX
+          bar: cardDelegate.bar
+          item: cardDelegate.entry ? cardDelegate.entry.item : null
+          nowSeconds: cardDelegate.nowSeconds
+          expandedMode: true
+          compact: cardDelegate.compactLayout
+          groupCount: cardDelegate.groupCount
+          groupExpanded: cardDelegate.groupExpanded
+          isGroupLead: cardDelegate.isGroupLead
+          groupMemberIndex: cardDelegate.groupMemberIndex
+          showDismiss: cardHover.hovered || cardDelegate.kbFocused
+          onGroupToggleClicked: {
+            if (cardDelegate.controller && cardDelegate.controller.panelActive && cardDelegate.entry)
+              cardDelegate.controller.toggleGroup(cardDelegate.groupId)
+          }
+          onDismissClicked: {
+            if (cardDelegate.controller && cardDelegate.controller.panelActive && cardDelegate.entry)
+              cardDelegate.controller.dismissEntry(cardDelegate.entry)
+          }
+        }
+      }
+    }
+  }
+}

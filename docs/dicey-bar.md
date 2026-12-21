@@ -100,13 +100,18 @@ usable.
     cards up cleanly. Closing runs a reversed waterfall cascade (furthest cards
     first) before morphing card #0 back into the clock island.
 - **Groupable cards.** Two or more notifications from the same sender collapse
-  into a stacked card (`N ⌄`) and unfold into separate, full-width individual
-  cards (`N ⌃` on the group's first card to fold back).
-- **Optional blurred backdrop:** click **Blur** in the waterfall Control Dock
+  into a stacked card (`N messages ⌄`) and unfold into separate, full-width
+  individual cards with tighter intra-group spacing. Every member of an expanded
+  group carries an explicit collapse control (`Collapse N ⌃` on the lead card
+  and `2 of N ⌃` on subsequent cards, plus `←`/`→`/`Space` on the keyboard),
+  while `Esc` always closes the entire notification panel in one reverse cascade.
+- **Optional blurred backdrop:** click **Blur** in the shared command dock
   (or press `b` while open, or set `"notificationBackdropBlur": true` in
-  `shell.json`'s `bar` section) to persist and toggle a 3-pass frosted glass
-  blur behind the open waterfall panel (passive toasts stay unblurred, and
-  Hyprland's original blur settings are restored as soon as the panel closes).
+  `shell.json`'s `bar` section) to persist and toggle a native
+  `BackgroundEffect.blurRegion` + `HyprlandWindow.opacity` frosted glass blur
+  that dissolves smoothly with the waterfall (passive toasts stay unblurred, and
+  Hyprland's original blur settings are restored when the panel closes without
+  overwriting concurrent manual edits).
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, hover any card or collapsed group and two-finger swipe

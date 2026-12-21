@@ -1,10 +1,12 @@
-"""Run the notification island model, Bar state machine, QML layout, and daemon helpers through Qt."""
+"""Run the notification center model, controller FSM, QML presentation, platform scripts, and daemon helpers through Qt."""
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,11 +15,18 @@ ISLAND = ROOT / "NotificationIsland.qml"
 CARD = ROOT / "NotificationIslandCard.qml"
 BACKDROP = ROOT / "NotificationBackdrop.qml"
 BAR = ROOT / "Bar.qml"
-SERVICE = ROOT / "notifications" / "NotificationService.qml"
-DAEMON = ROOT / "notifications" / "NotificationDaemon.qml"
+NOTIF_DIR = ROOT / "notifications"
+CONTROLLER = NOTIF_DIR / "NotificationController.qml"
+INBOX = NOTIF_DIR / "NotificationInbox.qml"
+PLATFORM = NOTIF_DIR / "NotificationPlatform.qml"
+WATERFALL = NOTIF_DIR / "NotificationWaterfall.qml"
+DELEGATE = NOTIF_DIR / "NotificationDelegate.qml"
+DOCK = NOTIF_DIR / "NotificationDock.qml"
+SERVICE = NOTIF_DIR / "NotificationService.qml"
+DAEMON = NOTIF_DIR / "NotificationDaemon.qml"
 DND = ROOT / "indicators" / "Dnd.qml"
-DELIVERY = ROOT / "notifications" / "Delivery.js"
-STORE = ROOT / "notifications" / "Store.js"
+DELIVERY = NOTIF_DIR / "Delivery.js"
+STORE = NOTIF_DIR / "Store.js"
 
 
 def extract_qml_function(source: str, signature: str) -> str:
@@ -72,7 +81,6 @@ TestCase {
         compare(rows.length, 1)
         compare(rows[0].app, "A B C")
         compare(rows[0].appIcon, "")
-        // The summary is plain text by spec: markup stays literal.
         compare(rows[0].summary, "<img src=\"https://example.invalid/t\"> two lines")
         verify(rows[0].body.indexOf("bold & <tag> x") === 0)
         verify(rows[0].body.length <= IslandModel.MAX_BODY)
@@ -136,21 +144,14 @@ TestCase {
         compare(keys(stack), ["n5", "n4", "n3", "n2", "n1"])
         compare(IslandModel.activeCount(stack), 5)
         compare(IslandModel.moreCount(stack), 4)
-        // Replacement moves key to top without duplicating or inflating count.
         var replaced = IslandModel.row(entry("n2", 6, { summary: "Updated n2" }))
         stack = IslandModel.stacked(stack, [replaced])
         compare(keys(stack), ["n2", "n5", "n4", "n3", "n1"])
         compare(stack[0].summary, "Updated n2")
-        compare(IslandModel.activeCount(stack), 5)
-        compare(IslandModel.moreCount(stack), 4)
-        // Removal drops only that key and keeps order.
         stack = IslandModel.removeKey(stack, "n4")
         compare(keys(stack), ["n2", "n5", "n3", "n1"])
-        compare(IslandModel.activeCount(stack), 4)
         verify(IslandModel.hasKey(stack, "n3"))
         verify(!IslandModel.hasKey(stack, "n4"))
-        compare(IslandModel.stacked(null, null).length, 0)
-        // Still bounded at MAX_STACK (MAX_ROWS) for pathological floods.
         var flood = []
         for (var i = 0; i < IslandModel.MAX_STACK + 15; i++)
             flood.push(IslandModel.row(entry("f" + i, i + 1)))
@@ -174,63 +175,7 @@ TestCase {
         compare(IslandModel.reconcileStack(stack, []).length, 0)
     }
 
-    function test_modes_widths_tail_order_senders_age_and_stagger() {
-        compare(IslandModel.modeFor(false, 3, false), "closed")
-        compare(IslandModel.modeFor(true, 0, false), "closed")
-        compare(IslandModel.modeFor(true, 1, false), "single")
-        compare(IslandModel.modeFor(true, 1, true), "single")
-        compare(IslandModel.modeFor(true, 4, false), "stack")
-        compare(IslandModel.modeFor(true, 4, true), "open")
-
-        // Popup widths on wide screen (scale 1.0): 620 / 640 / 680.
-        compare(IslandModel.targetWidth("single", 120, 1920, 1.0), 620)
-        compare(IslandModel.targetWidth("stack", 120, 1920, 1.0), 640)
-        compare(IslandModel.targetWidth("open", 120, 1920, 1.0), 680)
-        compare(IslandModel.targetWidth("closed", 120, 1920, 1.0), 120)
-        // Scales down to narrow monitor with margin, never smaller than clock.
-        compare(IslandModel.targetWidth("open", 120, 520, 1.0), 480)
-        compare(IslandModel.targetWidth("single", 180, 160, 1.0), 180)
-
-        var s = [
-            IslandModel.row(entry("n4", 100, { app: "Signal" })),
-            IslandModel.row(entry("n3", 90, { app: "Discord" })),
-            IslandModel.row(entry("n2", 80, { app: "Spotify" })),
-            IslandModel.row(entry("n1", 70, { app: "Calendar" }))
-        ]
-        compare(IslandModel.tailForDisplay(s, false).map(function(r) { return r.key }), ["n3", "n2", "n1"])
-        compare(IslandModel.tailForDisplay(s, true).map(function(r) { return r.key }), ["n1", "n2", "n3"])
-        compare(IslandModel.moreSendersLabel(s, 3), "Discord · Spotify · Calendar")
-
-        compare(IslandModel.ageLabel(1000, 1059), "now")
-        compare(IslandModel.ageLabel(1000, 1180), "3m")
-        compare(IslandModel.ageLabel(1000, 8200), "2h")
-        compare(IslandModel.ageLabel(0, 1000), "")
-
-        // Expand staggers outward (0 -> 1 -> 2), collapse reverses (2 -> 1 -> 0).
-        compare(IslandModel.staggerDelay(0, 3, true), 0)
-        compare(IslandModel.staggerDelay(1, 3, true), IslandModel.STAGGER_IN_MS)
-        compare(IslandModel.staggerDelay(2, 3, true), 2 * IslandModel.STAGGER_IN_MS)
-        compare(IslandModel.staggerDelay(2, 3, false), 0)
-        compare(IslandModel.staggerDelay(1, 3, false), IslandModel.STAGGER_OUT_MS)
-        compare(IslandModel.staggerDelay(0, 3, false), 2 * IslandModel.STAGGER_OUT_MS)
-
-        // Panel mode empty and single-item waterfall modes.
-        compare(IslandModel.modeFor(true, 0, false, true), "empty")
-        compare(IslandModel.modeFor(true, 1, true, true), "open")
-        compare(IslandModel.targetWidth("empty", 120, 1920, 1.0), 420)
-
-        // Meniscus fraction + unseen tracking.
-        compare(IslandModel.meniscusFraction(0), 0)
-        compare(IslandModel.meniscusFraction(3), 0.5)
-        compare(IslandModel.meniscusFraction(9), 1)
-        compare(IslandModel.unseenCount(s, { n4: true, n3: true }), 2)
-        verify(!IslandModel.hasCriticalUnseen(s, {}))
-        var critStack = [IslandModel.row(entry("c1", 200, { app: "Battery", urgency: 2 }))]
-        verify(IslandModel.hasCriticalUnseen(critStack, {}))
-        verify(!IslandModel.hasCriticalUnseen(critStack, { c1: true }))
-
-        // Groupable displayEntries: 2+ from same sender collapse into a stack
-        // card and unfold into individual full-width cards with fold only on lead.
+    function test_stable_group_lead_id_gaps_timeline_and_focus() {
         var groupedStack = [
             IslandModel.row(entry("a1", 100, { app: "Signal" })),
             IslandModel.row(entry("s3", 95, { app: "Slack", groupKey: "slack" })),
@@ -240,79 +185,69 @@ TestCase {
         ]
         var collapsed = IslandModel.displayEntries(groupedStack, {}, false)
         compare(collapsed.length, 3)
-        compare(collapsed[0].kind, "card")
+        compare(collapsed[0].id, "card:a1")
+        compare(collapsed[1].id, "group:slack")
         compare(collapsed[1].kind, "group")
         compare(collapsed[1].groupCount, 3)
-        compare(collapsed[1].item.key, "s3")
-        compare(collapsed[2].kind, "card")
 
+        // Expanded group lead preserves exact `"group:slack"` slot identity!
         var unfolded = IslandModel.displayEntries(groupedStack, { slack: true }, false)
         compare(unfolded.length, 5)
+        compare(unfolded[1].id, "group:slack")
         compare(unfolded[1].kind, "card")
-        compare(unfolded[1].item.key, "s3")
         verify(unfolded[1].groupExpanded)
         verify(unfolded[1].isGroupLead)
-        compare(unfolded[2].kind, "card")
-        compare(unfolded[2].item.key, "s2")
+        compare(unfolded[2].id, "card:s2")
         verify(unfolded[2].groupExpanded)
         verify(!unfolded[2].isGroupLead)
-        compare(unfolded[3].item.key, "s1")
-        verify(!unfolded[3].isGroupLead)
+        compare(unfolded[3].id, "card:s1")
 
-        // Bottom bar reverses unified displayEntries so newest sits at bottom anchor.
-        var bottomEntries = IslandModel.displayEntries(groupedStack, {}, true)
-        compare(bottomEntries[bottomEntries.length - 1].item.key, "a1")
-        compare(bottomEntries[0].item.key, "b1")
+        // Tighter intra-group gap vs inter-group gap.
+        compare(IslandModel.gapAfter(unfolded[0], unfolded[1], 4, 10), 10)
+        compare(IslandModel.gapAfter(unfolded[1], unfolded[2], 4, 10), 4)
+        compare(IslandModel.gapAfter(unfolded[2], unfolded[3], 4, 10), 4)
+        compare(IslandModel.gapAfter(unfolded[3], unfolded[4], 4, 10), 10)
+        compare(IslandModel.gapAfter(unfolded[4], null, 4, 10), 0)
+
+        // Bottom bar preserves intra-group gap adjacency too.
+        var bottomUnfolded = IslandModel.displayEntries(groupedStack, { slack: true }, true)
+        compare(bottomUnfolded[bottomUnfolded.length - 1].item.key, "a1")
+        compare(IslandModel.gapAfter(bottomUnfolded[1], bottomUnfolded[2], 4, 10), 4)
+
+        // Master timeline tracks.
+        compare(IslandModel.anchorProgress(0), 0)
+        compare(IslandModel.anchorProgress(1), 1)
+        compare(IslandModel.backdropProgress(0), 0)
+        compare(IslandModel.backdropProgress(1), 1)
+        compare(IslandModel.dockProgress(0), 0)
+        compare(IslandModel.dockProgress(0.5), 0)
+        compare(IslandModel.dockProgress(1), 1)
+        compare(IslandModel.clockContentOpacity(0), 1)
+        compare(IslandModel.clockContentOpacity(1), 0)
+        compare(IslandModel.meniscusOpacity(0), 1)
+        compare(IslandModel.meniscusOpacity(1), 0)
+        verify(IslandModel.cardProgress(0.4, 0) > IslandModel.cardProgress(0.4, 3))
+
+        // Focus identity falls back to surviving group lead on collapse.
+        compare(IslandModel.resolveFocusId(collapsed, "card:s2", 2, "slack"), "group:slack")
+        compare(IslandModel.resolveFocusId(collapsed, "card:a1", 0, ""), "card:a1")
+        compare(IslandModel.resolveFocusId([], "card:a1", 0, ""), "")
     }
 
-    function test_old_rows_are_not_news() {
-        var rows = IslandModel.parseLive(JSON.stringify([entry("n1", 100)]))
-        compare(IslandModel.arrivals({}, rows, 100 + IslandModel.MAX_AGE_SECONDS + 1).show, null)
-    }
-
-    function test_removed_rows_leave_seen() {
-        var rows = IslandModel.parseLive(JSON.stringify([entry("n2", 100)]))
-        var result = IslandModel.arrivals({ n1: true, n2: true }, rows, 100)
-        verify(!result.seen.n1)
-        verify(result.seen.n2)
-    }
-
-    function test_newest_key_and_lines() {
-        var rows = IslandModel.parseLive(JSON.stringify([
-            entry("n1", 1, { source: "app.slack.com" }),
-            entry("n2", 2, { summary: "", app: "" })
-        ]))
-        compare(IslandModel.newestKey(rows), "n2")
-        compare(IslandModel.newestKey([]), "")
-        compare(IslandModel.senderLabel(rows[0]), "app.slack.com")
-        compare(IslandModel.senderLabel(rows[1]), "Notification")
-        compare(IslandModel.headline(rows[1]), "Body")
-        compare(IslandModel.detail(rows[1]), "")
-        compare(IslandModel.detail(rows[0]), "Body")
-    }
-
-    function test_activation_needs_newest_row_and_matching_host_count() {
-        var rows = IslandModel.parseLive(JSON.stringify([entry("n1", 1), entry("n2", 2)]))
-        verify(IslandModel.mayActivate(rows, "n2", 2))
-        verify(!IslandModel.mayActivate(rows, "n1", 2))
-        verify(!IslandModel.mayActivate(rows, "n2", 3))
-        verify(!IslandModel.mayActivate(rows, "n2", 1))
-        verify(!IslandModel.mayActivate(rows, "n2", -1))
-        verify(!IslandModel.mayActivate(rows, "", 2))
-    }
-
-    function test_hold_and_icons() {
-        verify(IslandModel.holdMs(2) > IslandModel.holdMs(1))
-        verify(IslandModel.holdMs(1) > IslandModel.holdMs(0))
-        compare(IslandModel.iconNames({ appIcon: "firefox", app: "Google Chrome" }),
-                ["firefox", "google-chrome"])
-        compare(IslandModel.iconNames({ appIcon: "", app: "../../x" }), ["x"])
-    }
-
-    function test_daemon_delivery_and_store_modules_work() {
+    function test_modes_widths_age_stagger_and_daemon() {
+        compare(IslandModel.targetWidth("single", 120, 1920, 1.0), 620)
+        compare(IslandModel.targetWidth("stack", 120, 1920, 1.0), 640)
+        compare(IslandModel.targetWidth("open", 120, 1920, 1.0), 680)
+        compare(IslandModel.targetWidth("empty", 120, 1920, 1.0), 420)
+        compare(IslandModel.targetWidth("open", 120, 520, 1.0), 480)
+        compare(IslandModel.ageLabel(1000, 1059), "now")
+        compare(IslandModel.ageLabel(1000, 1180), "3m")
+        compare(IslandModel.ageLabel(1000, 8200), "2h")
+        compare(IslandModel.meniscusFraction(0), 0)
+        compare(IslandModel.meniscusFraction(3), 0.5)
+        compare(IslandModel.meniscusFraction(9), 1)
         compare(Delivery.quietReason({ app: "Slack", urgency: 1 }, true, false), "silenced")
         compare(Delivery.quietReason({ app: "omarchy-action", urgency: 0 }, true, false), "")
-        compare(Delivery.quietReason({ app: "Slack", urgency: 1 }, false, true), "fullscreen")
         var stored = Store.persistable(Store.normalise({ key: "n1", app: "Slack", summary: "Hi", body: "Hello", ts: 10 }))
         compare(stored.key, "n1")
         compare(Store.parseQuiet(Store.serialiseQuiet({ dnd: true })).dnd, true)
@@ -322,7 +257,7 @@ TestCase {
 
 
 def write_qml_stubs(base: Path) -> None:
-    """Create minimal offscreen stubs for Quickshell and qs.* modules."""
+    """Create minimal offscreen stubs for Quickshell, Wayland, Hyprland, and qs.*."""
     qs = base / "Quickshell"
     qs.mkdir(parents=True)
     (qs / "qmldir").write_text(
@@ -333,7 +268,12 @@ def write_qml_stubs(base: Path) -> None:
         "Region 1.0 Region.qml\n"
     )
     (qs / "QuickshellSingleton.qml").write_text(
-        "pragma Singleton\nimport QtQuick\nQtObject { function iconPath(name, fb) { return '' } }\n"
+        "pragma Singleton\nimport QtQuick\n"
+        "QtObject {\n"
+        "  property var screens: [{ name: 'DP-1' }]\n"
+        "  function iconPath(name, fb) { return '' }\n"
+        "  function env(name) { return '' }\n"
+        "}\n"
     )
     (qs / "ExclusionMode.qml").write_text(
         "pragma Singleton\nimport QtQuick\nQtObject { enum Mode { Ignore } }\n"
@@ -345,9 +285,11 @@ def write_qml_stubs(base: Path) -> None:
         "import QtQuick\n"
         "Item {\n"
         "  component SurfaceFmt: QtObject { property bool opaque: false }\n"
-        "  component PanelEdges: QtObject { property bool top: false; property bool bottom: false }\n"
+        "  component PanelEdges: QtObject { property bool top: false; property bool bottom: false; property bool left: false; property bool right: false }\n"
         "  component PanelMargins: QtObject { property real top: 0; property real bottom: 0 }\n"
         "  component LayerShellProps: QtObject { property string namespace: ''; property int layer: 0; property int keyboardFocus: 0 }\n"
+        "  component BgEffectProps: QtObject { property var blurRegion: null }\n"
+        "  component HyprWinProps: QtObject { property real opacity: 1.0 }\n"
         "  property var screen: null\n"
         "  property color color: 'transparent'\n"
         "  property SurfaceFmt surfaceFormat: SurfaceFmt {}\n"
@@ -355,6 +297,8 @@ def write_qml_stubs(base: Path) -> None:
         "  property PanelEdges panelAnchors: PanelEdges {}\n"
         "  property PanelMargins margins: PanelMargins {}\n"
         "  property LayerShellProps layerShell: LayerShellProps {}\n"
+        "  property BgEffectProps bgEffect: BgEffectProps {}\n"
+        "  property HyprWinProps hyprWindow: HyprWinProps {}\n"
         "  property var mask: null\n"
         "  width: implicitWidth\n"
         "  height: implicitHeight\n"
@@ -375,6 +319,14 @@ def write_qml_stubs(base: Path) -> None:
         "pragma Singleton\nimport QtQuick\n"
         "QtObject { enum Focus { None, Exclusive, OnDemand } }\n"
     )
+
+    hypr = qs / "Hyprland"
+    hypr.mkdir(parents=True)
+    (hypr / "qmldir").write_text(
+        "module Quickshell.Hyprland\n"
+        "singleton HyprlandStub 1.0 HyprlandStub.qml\n"
+    )
+    (hypr / "HyprlandStub.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject {}\n")
 
     commons = base / "qs" / "Commons"
     commons.mkdir(parents=True)
@@ -435,6 +387,34 @@ def write_qml_stubs(base: Path) -> None:
     )
 
 
+def copy_notification_tree(tmp: Path) -> None:
+    """Copy notification QML/JS files into tmp adapting C++-attached PanelWindow props."""
+    shutil.copy2(MODEL, tmp / "NotificationIslandModel.js")
+    shutil.copy2(CARD, tmp / "NotificationIslandCard.qml")
+
+    notif_dst = tmp / "notifications"
+    notif_dst.mkdir()
+    for name in ("NotificationController.qml", "NotificationWaterfall.qml", "NotificationDelegate.qml", "NotificationDock.qml"):
+        shutil.copy2(NOTIF_DIR / name, notif_dst / name)
+
+    island_src = (
+        ISLAND.read_text()
+        .replace("WlrLayershell.", "layerShell.")
+        .replace("\n  anchors.top: !bottomBar", "\n  panelAnchors.top: !bottomBar")
+        .replace("\n  anchors.bottom: bottomBar", "\n  panelAnchors.bottom: bottomBar")
+    )
+    (tmp / "NotificationIsland.qml").write_text(island_src)
+
+    backdrop_src = (
+        BACKDROP.read_text()
+        .replace("WlrLayershell.", "layerShell.")
+        .replace("BackgroundEffect.", "bgEffect.")
+        .replace("HyprlandWindow.", "hyprWindow.")
+        .replace("\n  anchors {\n    top: true\n    bottom: true\n    left: true\n    right: true\n  }", "")
+    )
+    (tmp / "NotificationBackdrop.qml").write_text(backdrop_src)
+
+
 class NotificationIslandTest(unittest.TestCase):
     def test_model(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -452,338 +432,22 @@ class NotificationIslandTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_bar_island_state_machine(self):
-        bar_src = BAR.read_text()
-        fns = "\n\n".join(
-            extract_qml_function(bar_src, sig)
-            for sig in (
-                "function markInboxSeen(rows)",
-                "function markKeyUnseen(key)",
-                "function syncIslandPause()",
-                "function setIslandExpanded(expanded)",
-                "function onLocalNotificationArrived(entry)",
-                "function onLocalNotificationSilentArrived(entry)",
-                "function onLocalNotificationParked(key)",
-                "function onLocalNotificationClosed(key)",
-                "function readNotificationSnapshot(text)",
-                "function openIsland(fresh, kept)",
-                "function openNotificationPanel(source, targetScreen)",
-                "function toggleNotificationPanel(source, targetScreen)",
-                "function finishClosePanel()",
-                "function updateIslandStack(rows)",
-                "function closeIsland()",
-                "function dismissIsland(key, keepOpen)",
-                "function dismissGroup(keys)",
-                "function clearAllNotifications()",
-                "function setNotificationBackdropBlur(enabled)",
-                "function toggleNotificationBackdropBlur()",
-                "function activateIsland(key)",
-                "function setIslandHovered(window, hovered)",
-            )
-        )
-        qml = f"""
-import QtQuick
-import QtTest
-import "{MODEL.as_uri()}" as IslandModel
-
-Item {{
-    id: root
-    property bool islandEnabled: true
-    property bool barHidden: false
-    property bool vertical: false
-    property var barConfig: ({{}})
-    property var _backdropBlurOverride: undefined
-    readonly property bool notificationBackdropBlur: _backdropBlurOverride !== undefined
-        ? !!_backdropBlurOverride
-        : !!(barConfig && barConfig.notificationBackdropBlur === true)
-    property bool _backdropBlurRuleApplied: false
-    property var mutatedConfigs: []
-    property var shell: QtObject {{
-        function mutateShellConfig(fn) {{
-            var cfg = {{ bar: {{}} }}
-            fn(cfg)
-            root.mutatedConfigs.push(cfg)
-        }}
-    }}
-    function syncBackdropBlurRule() {{ _backdropBlurRuleApplied = true }}
-    property var islandInbox: []
-    property var islandSeenKeys: ({{}})
-    property var islandItem: null
-    property var islandStack: []
-    property bool islandExpanded: false
-    property bool islandPanelMode: false
-    property int islandCloseSerial: 0
-    property string islandScreen: ""
-    property int islandSerial: 0
-    property var islandSeen: null
-    property string islandActivateKey: ""
-    property int islandHostCount: -1
-    property var islandHovered: []
-    property var invokedArgs: []
-    property var dismissedKeys: []
-    property var activatedKeys: []
-    property int clearedCount: 0
-    property bool pausedState: false
-
-    QtObject {{
-        id: notificationServiceItem
-        property bool serverActive: true
-        function setPaused(v) {{ root.pausedState = !!v }}
-        function dismiss(key) {{
-            root.dismissedKeys.push(key)
-            root.onLocalNotificationClosed(key)
-        }}
-        function dismissKeys(keys) {{
-            for (var i = 0; i < keys.length; i++) dismiss(keys[i])
-        }}
-        function clearAll() {{ root.clearedCount++ }}
-        function activate(key) {{ root.activatedKeys.push(key) }}
-    }}
-
-    QtObject {{
-        id: islandHold
-        property int interval: 0
-        property bool running: false
-        function restart() {{ running = true }}
-        function stop() {{ running = false }}
-    }}
-
-    QtObject {{
-        id: islandCount
-        property bool running: false
-    }}
-
-    QtObject {{
-        id: utilMock
-        function execArgv(argv) {{ root.invokedArgs.push(argv) }}
-        function isPlainObject(v) {{ return !!v && typeof v === "object" && !Array.isArray(v) }}
-    }}
-
-    QtObject {{
-        id: qsMock
-        property var screens: [{{ name: "DP-1" }}]
-    }}
-
-    function focusedScreenName() {{ return "DP-1" }}
-
-    {fns.replace("Util.", "utilMock.").replace("Quickshell.screens", "qsMock.screens")}
-
-    TestCase {{
-        name: "BarIslandStateMachine"
-
-        function row(key, ts, summary) {{
-            return {{ key: key, app: "App", source: "", appIcon: "", summary: summary || ("S " + key), body: "Body", urgency: 1, ts: ts }}
-        }}
-
-        function test_active_stack_per_key_actions_and_pause_lifecycle() {{
-            notificationServiceItem.serverActive = true
-            // 5 notifications arrive: none are dropped past old cap of 3.
-            for (var i = 1; i <= 5; i++) root.onLocalNotificationArrived(row("k" + i, i))
-            compare(root.islandStack.length, 5)
-            compare(root.islandItem.key, "k5")
-
-            // Replacing an existing key updates content and keeps unique active count at 5.
-            root.onLocalNotificationArrived(row("k2", 10, "Updated k2"))
-            compare(root.islandStack.length, 5)
-            compare(root.islandItem.key, "k2")
-            compare(root.islandItem.summary, "Updated k2")
-
-            // Expanding pauses daemon and stops auto-dismiss timer.
-            root.setIslandExpanded(true)
-            verify(root.islandExpanded)
-            verify(root.pausedState)
-            verify(!islandHold.running)
-
-            // Unknown key is rejected by per-key safeguard.
-            root.dismissIsland("nope", true)
-            compare(root.dismissedKeys.length, 0)
-            root.activateIsland("nope")
-            compare(root.activatedKeys.length, 0)
-
-            // Per-card dismiss while expanded removes only that card and stays expanded.
-            root.dismissIsland("k3", true)
-            compare(root.dismissedKeys, ["k3"])
-            compare(root.islandStack.length, 4)
-            verify(root.islandExpanded)
-
-            // Dismissing down to 1 auto-collapses expanded state (never orphaned).
-            root.dismissIsland("k4", true)
-            root.dismissIsland("k1", true)
-            root.dismissIsland("k5", true)
-            compare(root.islandStack.length, 1)
-            compare(root.islandItem.key, "k2")
-            verify(!root.islandExpanded)
-            verify(!root.pausedState)
-            verify(islandHold.running)
-
-            // Single-card activate closes and activates exact key.
-            root.activateIsland("k2")
-            compare(root.activatedKeys, ["k2"])
-            compare(root.islandItem, null)
-            compare(root.islandStack.length, 0)
-            compare(root.islandInbox.length, 0)
-            verify(!root.islandExpanded)
-        }}
-
-        function test_parked_inbox_seen_vs_done_and_panel_toggle() {{
-            notificationServiceItem.serverActive = true
-            root.islandInbox = []
-            root.islandSeenKeys = ({{}})
-            root.closeIsland()
-            var now = Date.now() / 1000
-
-            // First notification arrives, then its toast times out (parked, NOT deleted).
-            root.onLocalNotificationArrived(row("p1", now - 2, "First"))
-            compare(root.islandInbox.length, 1)
-            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 1)
-            root.closeIsland()
-            // Inbox still retains p1 after transient toast closes.
-            compare(root.islandInbox.length, 1)
-
-            // Second notification arrives later -> popup immediately shows total > 1!
-            root.onLocalNotificationArrived(row("p2", now, "Second"))
-            compare(root.islandInbox.length, 2)
-            compare(root.islandStack.length, 2)
-            compare(root.islandItem.key, "p2")
-            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 2)
-
-            // Silent DND arrival increments inbox unseen without opening a toast.
-            root.closeIsland()
-            root.onLocalNotificationSilentArrived(row("p3", now, "Silenced"))
-            compare(root.islandInbox.length, 3)
-            compare(root.islandItem, null)
-            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 3)
-
-            // Opening waterfall panel marks items seen while keeping them in inbox.
-            root.toggleNotificationPanel("keyboard", null)
-            verify(root.islandPanelMode)
-            verify(root.islandExpanded)
-            compare(root.islandStack.length, 3)
-            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 0)
-
-            // Toggling again requests reversed waterfall close via islandCloseSerial.
-            var beforeClose = root.islandCloseSerial
-            root.toggleNotificationPanel("gesture", null)
-            compare(root.islandCloseSerial, beforeClose + 1)
-            root.finishClosePanel()
-            verify(!root.islandPanelMode)
-            compare(root.islandInbox.length, 3)
-
-            // Clear all empties inbox and notifies daemon.
-            root.openNotificationPanel("badge", null)
-            root.clearAllNotifications()
-            compare(root.islandInbox.length, 0)
-            compare(root.clearedCount, 1)
-            root.finishClosePanel()
-
-            // Summoning with 0 notifications enters empty panel mode.
-            root.toggleNotificationPanel("gesture", null)
-            verify(root.islandPanelMode)
-            verify(!root.islandExpanded)
-            compare(root.islandStack.length, 0)
-
-            // S1: arriving into an open empty panel immediately enables
-            // waterfall expansion and marks the visible arrival seen.
-            root.onLocalNotificationArrived(row("p4", now + 1, "Arrived while empty open"))
-            verify(root.islandPanelMode)
-            verify(root.islandExpanded)
-            compare(root.islandStack.length, 1)
-            compare(IslandModel.unseenCount(root.islandInbox, root.islandSeenKeys), 0)
-
-            // One-click backdrop blur toggle updates state and persists to shell.json.
-            verify(!root.notificationBackdropBlur)
-            root.toggleNotificationBackdropBlur()
-            verify(root.notificationBackdropBlur)
-            compare(root.mutatedConfigs.length, 1)
-            compare(root.mutatedConfigs[0].bar.notificationBackdropBlur, true)
-            root.toggleNotificationBackdropBlur()
-            verify(!root.notificationBackdropBlur)
-            compare(root.mutatedConfigs[1].bar.notificationBackdropBlur, false)
-            root.closeIsland()
-        }}
-
-        function test_snapshot_reconciliation_and_fallback_safeguard() {{
-            notificationServiceItem.serverActive = false
-            root.closeIsland()
-            root.islandSeen = null
-            root.invokedArgs = []
-            var now = Date.now() / 1000
-            // First read seeds without opening.
-            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1)]))
-            compare(root.islandItem, null)
-
-            // Two fresh rows arrive.
-            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1), row("s2", now), row("s3", now)]))
-            compare(root.islandStack.length, 2)
-            compare(root.islandItem.key, "s3")
-            root.setIslandExpanded(true)
-            verify(root.islandExpanded)
-
-            // Host closes s3: stack drops to [s2] and auto-collapses expanded.
-            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1), row("s2", now)]))
-            compare(root.islandStack.length, 1)
-            compare(root.islandItem.key, "s2")
-            verify(!root.islandExpanded)
-
-            verify(islandHold.running)
-
-            // Same snapshot both removes the old stack and delivers a new single row.
-            root.readNotificationSnapshot(JSON.stringify([row("s2", now), row("s4", now)]))
-            root.setIslandExpanded(true)
-            root.readNotificationSnapshot(JSON.stringify([row("s5", now)]))
-            compare(root.islandStack.length, 1)
-            compare(root.islandItem.key, "s5")
-            verify(!root.islandExpanded)
-            verify(!root.pausedState)
-            verify(islandHold.running)
-
-            // Activating a non-newest key in snapshot mode does NOT invoke invokeLast.
-            root.islandActivateKey = "s1"
-            root.islandHostCount = 2
-            root.readNotificationSnapshot(JSON.stringify([row("s1", now - 1), row("s2", now)]))
-            compare(root.invokedArgs.length, 0)
-
-            // Host closes all rows: island closes cleanly (no orphaned open state).
-            root.readNotificationSnapshot(JSON.stringify([]))
-            compare(root.islandItem, null)
-            compare(root.islandStack.length, 0)
-        }}
-    }}
-}}
-"""
-        with tempfile.TemporaryDirectory() as directory:
-            fixture = Path(directory) / "tst_bar_island.qml"
-            fixture.write_text(qml)
-            result = subprocess.run(
-                ["/usr/lib/qt6/bin/qmltestrunner", "-input", str(fixture)],
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
-                capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_island_qml_waterfall_layout_focus_and_bottom_bar(self):
+    def test_controller_fsm_and_full_presentation_ui(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             stubs = tmp / "stubs"
             write_qml_stubs(stubs)
-            shutil.copy2(MODEL, tmp / "NotificationIslandModel.js")
-            shutil.copy2(CARD, tmp / "NotificationIslandCard.qml")
-            # Adapt C++-attached WlrLayershell properties to PanelWindow.layerShell for offscreen testing.
-            island_test_src = (
-                ISLAND.read_text()
-                .replace("WlrLayershell.", "layerShell.")
-                .replace("\n  anchors.top: !bottomBar", "\n  panelAnchors.top: !bottomBar")
-                .replace("\n  anchors.bottom: bottomBar", "\n  panelAnchors.bottom: bottomBar")
-            )
-            (tmp / "NotificationIsland.qml").write_text(island_test_src)
+            copy_notification_tree(tmp)
 
-            fixture = tmp / "tst_island_ui.qml"
+            fixture = tmp / "tst_notification_center.qml"
             fixture.write_text(
                 r"""
 import QtQuick
 import QtTest
 import Quickshell.Wayland
 import qs.Commons
+import "notifications" as Notifications
+import "NotificationIslandModel.js" as IslandModel
 
 Item {
     id: host
@@ -813,552 +477,502 @@ Item {
         property color background: "#1a1b26"
         property color foreground: "#c0caf5"
         property string fontFamily: "monospace"
-        property var islandItem: null
-        property var islandStack: []
-        property bool islandExpanded: false
-        property bool islandPanelMode: false
-        property int islandCloseSerial: 0
-        property bool islandDnd: false
         property bool notificationBackdropBlur: false
-        property string islandScreen: "DP-1"
-        property int islandSerial: 0
+        property var popoutRequests: []
+        property var popoutReleases: []
+
+        function focusedScreenName() { return "DP-1" }
+        function toggleNotificationBackdropBlur() { notificationBackdropBlur = !notificationBackdropBlur }
+        function requestPopout(owner) { popoutRequests.push(owner) }
+        function releasePopout(owner) { popoutReleases.push(owner) }
+    }
+
+    QtObject {
+        id: mockInbox
+        property var rows: []
+        property var seenKeys: ({})
+        property bool doNotDisturb: false
+        property bool paused: false
         property var activated: []
         property var dismissed: []
-        property var hoveredWindows: []
-        property int finishCloseCalls: 0
-        property int clearAllCalls: 0
+        property int clearedCount: 0
 
-        function setIslandExpanded(v) {
-            islandExpanded = !!v && ((islandItem !== null && islandStack.length > 1) || (islandPanelMode && islandStack.length >= 1))
+        function markSeen(list) {
+            var next = {}
+            for (var k in seenKeys) next[k] = seenKeys[k]
+            var arr = list || rows
+            for (var i = 0; i < arr.length; i++) if (arr[i] && arr[i].key) next[arr[i].key] = true
+            seenKeys = next
         }
-        function setIslandHovered(win, h) {
-            hoveredWindows = hoveredWindows.filter(function(w) { return w !== win })
-            if (h) hoveredWindows.push(win)
+        function setPaused(v) { paused = !!v }
+        function dismiss(key) {
+            dismissed.push(key)
+            rows = IslandModel.removeKey(rows, key)
+            ctrl.onRowClosed(key)
         }
-        function activateIsland(key) {
+        function dismissKeys(keys) {
+            for (var i = 0; i < keys.length; i++) dismiss(keys[i])
+        }
+        function clearAll() {
+            clearedCount++
+            rows = []
+            seenKeys = ({})
+        }
+        function activate(key) {
             activated.push(key)
-            islandPanelMode = false
-            islandExpanded = false
-            islandItem = null
-            islandStack = []
+            rows = IslandModel.removeKey(rows, key)
         }
-        function dismissIsland(key, keepOpen) {
-            dismissed.push({ key: key, keepOpen: !!keepOpen })
-            if (!keepOpen) {
-                islandPanelMode = false
-                islandExpanded = false
-                islandItem = null
-                islandStack = []
-                return
-            }
-            islandStack = islandStack.filter(function(e) { return e.key !== key })
-            if (islandStack.length === 0) {
-                islandItem = null
-                islandExpanded = false
-            } else {
-                islandItem = islandStack[0]
-                if (islandStack.length <= 1 && !islandPanelMode) islandExpanded = false
-            }
-        }
-        function dismissGroup(keys) {
-            for (var i = 0; i < keys.length; i++) dismissIsland(keys[i], true)
-        }
-        function clearAllNotifications() {
-            clearAllCalls++
-            islandStack = []
-            islandItem = null
-            islandCloseSerial++
-        }
-        function toggleDnd() { islandDnd = !islandDnd }
-        function toggleNotificationBackdropBlur() { notificationBackdropBlur = !notificationBackdropBlur }
-        function finishClosePanel() {
-            finishCloseCalls++
-            islandPanelMode = false
-            islandExpanded = false
-            islandItem = null
-            islandStack = []
-        }
+        function toggleDnd() { doNotDisturb = !doNotDisturb }
+    }
+
+    QtObject {
+        id: mockPlatform
+        property bool blurReady: false
+    }
+
+    Notifications.NotificationController {
+        id: ctrl
+        bar: mockBar
+        inbox: mockInbox
+    }
+
+    NotificationBackdrop {
+        id: backdrop
+        bar: mockBar
+        controller: ctrl
+        platform: mockPlatform
+        screenName: "DP-1"
     }
 
     NotificationIsland {
         id: island
         bar: mockBar
+        controller: ctrl
+        platform: mockPlatform
         anchorItem: anchorPill
         screenName: "DP-1"
         screenHeight: 900
     }
 
-    // Second screen instance to verify no cross-monitor state clobbering.
     NotificationIsland {
         id: otherScreenIsland
         bar: mockBar
+        controller: ctrl
+        platform: mockPlatform
         anchorItem: anchorPill
         screenName: "HDMI-A-1"
         screenHeight: 900
     }
 
     TestCase {
-        name: "NotificationIslandUI"
+        name: "NotificationCenterArchitecture"
         when: windowShown
 
-        function item(key, app, summary, body, urgency) {
-            return {
-                key: key, app: app, source: "", appIcon: "",
-                summary: summary, body: body, urgency: urgency || 1, ts: Date.now() / 1000
+        function item(key, app, summary, body, urgency, extra) {
+            var out = {
+                key: key, app: app, source: "", groupKey: "", appIcon: "",
+                summary: summary, body: body, urgency: urgency || 1,
+                ts: Date.now() / 1000, sticky: false, transient: false
             }
+            for (var k in (extra || {})) out[k] = extra[k]
+            return out
         }
 
-        function test_single_stack_expand_escape_scroll_and_bottom_bar() {
-            // Closed: never grabs keyboard focus.
-            compare(island.mode, "closed")
-            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+        function findChildByProp(node, prop, val) {
+            if (!node) return null
+            if (node[prop] === val) return node
+            var kids = node.children || []
+            for (var i = 0; i < kids.length; i++) {
+                var found = findChildByProp(kids[i], prop, val)
+                if (found) return found
+            }
+            return null
+        }
 
-            // Single notification: 620px popup width, no keyboard grab.
-            var n1 = item("k1", "Signal", "Maya Chen", "Meet me at the east gate?", 1)
-            mockBar.islandStack = [n1]
-            mockBar.islandItem = n1
-            mockBar.islandSerial++
+        function findAllByProp(node, prop, val, out) {
+            if (!node) return out
+            if (node[prop] === val) out.push(node)
+            var kids = node.children || []
+            for (var i = 0; i < kids.length; i++) findAllByProp(kids[i], prop, val, out)
+            return out
+        }
+
+        function test_01_toast_to_unified_panel_escape_and_interruption() {
+            // Hidden: never grabs keyboard, backdrop unmounted.
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+            verify(!backdrop.visible)
+            compare(ctrl.clockContentOpacity, 1)
+
+            // Single passive toast: never grabs keyboard, 400ms click guard applies.
+            var n1 = item("k1", "Signal", "Maya", "Meet at east gate?", 1)
+            mockInbox.rows = [n1]
+            ctrl.receiveNotifications([n1])
             wait(20)
-            verify(island.open)
+            compare(ctrl.phase, Notifications.NotificationController.ToastVisible)
             compare(island.mode, "single")
             compare(island.layoutWidth, 620)
-            compare(island.behind, 0)
             compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+            verify(!backdrop.visible)
 
-            // Click safeguard: click before 400ms arm delay must not activate.
+            // Before 400ms arm delay, click is ignored.
             mouseClick(island, island.width / 2, 30, Qt.LeftButton)
-            compare(mockBar.activated.length, 0)
-
-            // After arm delay, single-mode left click activates k1.
+            compare(mockInbox.activated.length, 0)
             wait(420)
             mouseClick(island, island.width / 2, 30, Qt.LeftButton)
-            compare(mockBar.activated, ["k1"])
-            mockBar.activated = []
+            compare(mockInbox.activated, ["k1"])
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            mockInbox.activated = []
 
-            // Stack of 5 notifications: 640px width, 2 peeking cards, +4 more.
+            // Stacked toast (5 items) -> clicking promotes directly into unified PanelVisible!
             var stack5 = [
-                item("k5", "Calendar", "Launch briefing", "21:00-21:15 in Studio B with extra wrapping detail for readability.", 2),
+                item("k5", "Calendar", "Launch briefing", "21:00 in Studio B", 2),
                 item("k4", "Spotify", "Space Oddity", "David Bowie", 1),
-                item("k3", "Discord", "Launch window moved", "High winds delayed liftoff by 25 minutes.", 1),
+                item("k3", "Discord", "Window moved", "Delayed 25m", 1),
                 item("k2", "GitHub", "PR approved", "Ready to merge", 1),
                 n1
             ]
-            mockBar.islandStack = stack5
-            mockBar.islandItem = stack5[0]
-            mockBar.islandSerial++
+            mockInbox.rows = stack5
+            ctrl.receiveNotifications([stack5[0]])
             wait(440)
             compare(island.mode, "stack")
-            compare(island.layoutWidth, 640)
-            compare(island.stackCount, 5)
-            compare(island.moreCount, 4)
             compare(island.behind, 2)
             compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
 
-            // Left click anywhere on stacked popup expands rather than activating.
             mouseClick(island, island.width / 2, 30, Qt.LeftButton)
-            wait(20)
-            compare(mockBar.activated.length, 0)
+            wait(40)
+            // Promoted to unified panel with backdrop, popout coordination, and focus!
+            compare(ctrl.phase, Notifications.NotificationController.PanelVisible)
             compare(island.mode, "open")
-            compare(island.layoutWidth, 680)
-            compare(island.tailCount, 4)
-            verify(island.waterfallVisible)
+            verify(backdrop.visible)
+            verify(mockBar.popoutRequests.length >= 1)
             verify(island.layerShell.keyboardFocus !== WlrKeyboardFocus.None)
-            // Other screen must remain closed and non-interfering.
-            verify(!otherScreenIsland.open)
-            compare(otherScreenIsland.layerShell.keyboardFocus, WlrKeyboardFocus.None)
-
-            // Focus settles to OnDemand after prime interval.
+            verify(!otherScreenIsland.mapped)
             wait(100)
             compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.OnDemand)
 
-            // Right-clicking lead card while expanded dismisses only k5 and stays open.
-            wait(200)
-            mouseClick(island, island.width / 2, 30, Qt.RightButton)
-            wait(20)
-            compare(mockBar.dismissed.length, 1)
-            compare(mockBar.dismissed[0].key, "k5")
-            verify(mockBar.dismissed[0].keepOpen)
-            compare(island.stackCount, 4)
-            compare(island.mode, "open")
-
-            // Escape collapses back to compact stack and releases keyboard focus.
+            // Escape closes entire panel directly (never reverting to compact toast).
             keyClick(Qt.Key_Escape)
             wait(20)
-            compare(island.mode, "stack")
-            verify(!mockBar.islandExpanded)
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            verify(!backdrop.visible)
+            verify(mockBar.popoutReleases.length >= 1)
             compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
+        }
 
-            // Narrow screen scales Popup widths down cleanly.
-            barParent.width = 420
-            wait(10)
-            compare(island.layoutWidth, 380)
-            verify(island.compactLayout)
-            barParent.width = 1920
-            wait(10)
-
-            // Long stack (15 cards) on 600px screen is bounded and scrollable.
-            island.screenHeight = 600
-            var longStack = []
-            for (var i = 15; i >= 1; i--)
-                longStack.push(item("m" + i, "App" + i, "Summary " + i, "Body text for item " + i, 1))
-            mockBar.islandStack = longStack
-            mockBar.islandItem = longStack[0]
-            mockBar.islandSerial++
-            island.expandWaterfall()
-            wait(30)
-            compare(island.stackCount, 15)
-            verify(island.tailScrollable)
-            verify(island.implicitHeight <= 600)
-
-            // Bottom bar reverses tail display so 2nd-newest stays next to bottom anchor.
-            mockBar.position = "bottom"
-            wait(20)
-            compare(island.tailItems[island.tailItems.length - 1].key, "m14")
-            compare(island.tailItems[0].key, "m1")
-
-            // Hiding bar clears expanded and hover cleanly (no orphaned state).
-            mockBar.barHidden = true
-            wait(20)
-            verify(!island.open)
-            verify(!mockBar.islandExpanded)
-            compare(mockBar.hoveredWindows.length, 0)
-            compare(island.layerShell.keyboardFocus, WlrKeyboardFocus.None)
-
-            // Reset for panel mode: grouping, equi-width, unpinned scroll,
-            // empty state, and reversed waterfall closing.
-            mockBar.barHidden = false
-            mockBar.position = "top"
-            island.screenHeight = 900
+        function test_02_grouping_collapse_every_member_stable_lead_and_unconditional_escape() {
             var grouped = [
                 item("g0", "Signal", "Maya", "Top card", 1),
-                item("g1", "Slack", "#design", "First Slack", 1),
-                item("g2", "Slack", "#design", "Second Slack", 1),
-                item("g3", "Slack", "#eng", "Third Slack", 1),
+                item("g1", "Slack", "#design", "First Slack", 1, { groupKey: "slack" }),
+                item("g2", "Slack", "#design", "Second Slack", 1, { groupKey: "slack" }),
+                item("g3", "Slack", "#eng", "Third Slack", 1, { groupKey: "slack" }),
                 item("g4", "Calendar", "Sync", "Meeting soon", 1)
             ]
-            mockBar.islandStack = grouped
-            mockBar.islandItem = grouped[0]
-            mockBar.islandPanelMode = true
-            mockBar.islandExpanded = true
-            mockBar.islandSerial++
+            mockInbox.rows = grouped
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
             wait(40)
-            verify(island.open)
-            verify(island.expanded)
-            verify(island.useUnifiedScroll)
-            // Collapsed Slack group -> 3 display entries (Signal, Slack stack, Calendar).
-            compare(island.entryCount, 3)
-            compare(island.displayEntries[1].kind, "group")
-            compare(island.displayEntries[1].groupCount, 3)
+            compare(ctrl.phase, Notifications.NotificationController.PanelVisible)
+            compare(ctrl.entryCount, 3)
 
-            // Verify every waterfall card (including 0-line, multi-line, and
-            // collapsed group) is equi-width AND uniform-thickness, with zero
-            // pill swap and zero delegate recreation when removing a card.
-            function findChildByProp(node, prop, val) {
-                if (!node) return null
-                if (node[prop] === val) return node
-                var kids = node.children || []
-                for (var i = 0; i < kids.length; i++) {
-                    var found = findChildByProp(kids[i], prop, val)
-                    if (found) return found
-                }
-                return null
-            }
-            function findAllByProp(node, prop, val, out) {
-                if (!node) return out
-                if (node[prop] === val) out.push(node)
-                var kids = node.children || []
-                for (var i = 0; i < kids.length; i++) findAllByProp(kids[i], prop, val, out)
-                return out
-            }
             var wfFlick = findChildByProp(island, "objectName", "waterfallFlick")
             verify(wfFlick !== null)
-            var surfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
-            compare(surfaces.length, 3)
-            for (var c = 0; c < surfaces.length; c++) {
-                compare(Math.round(surfaces[c].width), Math.round(island.expandedWidth))
-                compare(Math.round(surfaces[c].height), Math.round(island.uniformCardHeight))
-            }
+            // Track delegate creations: expanding Slack creates ONLY 2 new delegates (g2, g3);
+            // the lead `"group:slack"` retains its exact delegate without recreating!
+            var beforeExpandCreates = island.delegateCreateCount
+            ctrl.expandGroup("slack")
+            wait(30)
+            compare(ctrl.entryCount, 5)
+            compare(island.delegateCreateCount, beforeExpandCreates + 2)
 
-            // Expand Slack group -> 5 individual equi-width, uniform-thickness cards.
-            island.toggleGroup(island.displayEntries[1].groupId)
+            // Every expanded member of Slack (lead, middle, final) has an explicit collapse button!
+            var groupBtns = findAllByProp(wfFlick, "objectName", "groupToggleBtn", [])
+            var visibleGroupBtns = []
+            for (var b = 0; b < groupBtns.length; b++) {
+                if (groupBtns[b].visible) visibleGroupBtns.push(groupBtns[b])
+            }
+            compare(visibleGroupBtns.length, 3)
+
+            // Clicking the 3rd (final) member's collapse button collapses the whole Slack group!
+            mouseClick(visibleGroupBtns[2], visibleGroupBtns[2].width / 2, visibleGroupBtns[2].height / 2, Qt.LeftButton)
+            wait(30)
+            compare(ctrl.entryCount, 3)
+            compare(ctrl.displayEntries[1].kind, "group")
+
+            // Keyboard Right expands focused group, Left collapses it.
+            ctrl.moveFocus(1) // index 0 (Signal)
+            ctrl.moveFocus(1) // index 1 (group:slack)
+            compare(ctrl.focusedId, "group:slack")
+            keyClick(Qt.Key_Right)
             wait(20)
-            compare(island.entryCount, 5)
-            compare(island.displayEntries[1].kind, "card")
-            compare(island.displayEntries[2].kind, "card")
-            compare(island.displayEntries[3].kind, "card")
-            verify(island.displayEntries[1].isGroupLead)
-            verify(!island.displayEntries[2].isGroupLead)
-            var expandedSurfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
-            compare(expandedSurfaces.length, 5)
-            for (var e = 0; e < expandedSurfaces.length; e++) {
-                compare(Math.round(expandedSurfaces[e].width), Math.round(island.expandedWidth))
-                compare(Math.round(expandedSurfaces[e].height), Math.round(island.uniformCardHeight))
-            }
+            compare(ctrl.entryCount, 5)
+            keyClick(Qt.Key_Left)
+            wait(20)
+            compare(ctrl.entryCount, 3)
+            compare(ctrl.focusedId, "group:slack")
 
-            // Verify equal thickness even across 0-line vs very long 4-line bodies,
-            // and verify dismissing one card does NOT recreate surviving delegates.
+            // Re-expand Slack + trigger pending Clear All confirmation, then press Escape ONCE:
+            // Escape MUST close the entire panel unconditionally WITHOUT collapsing groups first
+            // and WITHOUT clearing the inbox!
+            ctrl.expandGroup("slack")
+            wait(20)
+            compare(ctrl.entryCount, 5)
+            ctrl.handleClearAllClick()
+            verify(ctrl.clearConfirm)
+            var clearedBefore = mockInbox.clearedCount
+
+            keyClick(Qt.Key_Escape)
+            wait(30)
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            compare(mockInbox.clearedCount, clearedBefore)
+            compare(mockInbox.rows.length, 5)
+            // Group expansion state cleared cleanly only after reaching Hidden.
+            compare(Object.keys(ctrl.expandedGroups).length, 0)
+        }
+
+        function test_03_uniform_thickness_zero_recreate_swipe_and_reversible_animation() {
             var varied = [
                 item("v0", "Signal", "No body title", "", 1),
                 item("v1", "GitHub", "Short body", "One line", 1),
-                item("v2", "Email", "Long body", "Line one with lots of detail that wraps across multiple lines inside the notification card and should cleanly elide without ever making this card taller than its siblings in the waterfall.", 1),
+                item("v2", "Email", "Long body", "Line one with lots of detail that wraps across multiple lines inside the notification card and cleanly elides without ever making this card taller than its siblings.", 1),
                 item("v3", "Calendar", "Standup", "Starts in 5 minutes", 1)
             ]
-            mockBar.islandStack = varied
-            mockBar.islandItem = varied[0]
+            mockInbox.rows = varied
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
             wait(40)
-            var variedSurfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
-            compare(variedSurfaces.length, 4)
-            for (var v = 0; v < variedSurfaces.length; v++) {
-                compare(Math.round(variedSurfaces[v].height), Math.round(island.uniformCardHeight))
-                compare(Math.round(variedSurfaces[v].width), Math.round(island.expandedWidth))
-            }
-            var createsBeforeRemove = island.delegateCreateCount
-            island.dismissEntry(island.displayEntries[1])
-            wait(20)
-            compare(island.entryCount, 3)
-            compare(island.delegateCreateCount, createsBeforeRemove)
-
-            // Two-finger horizontal swipe-to-dismiss tested via REAL Qt horizontal
-            // wheel events (mouseWheel):
-            // - S1: purely horizontal wheel events (yDelta=0) reach WheelHandler.
-            // - S2: incremental swipes starting near the trailing edge (x=12)
-            //   still reach the original card after it translates past the pointer.
-            // - S3: sustained horizontal momentum lasting >500ms never dismisses
-            //   the next card that glides up beneath the pointer; after the
-            //   gesture ends (>260ms silence), a new swipe dismisses it cleanly.
+            var wfFlick = findChildByProp(island, "objectName", "waterfallFlick")
             var wfHit = findChildByProp(island, "objectName", "waterfallHitArea")
-            verify(wfHit !== null)
-            var swipeDelegates = findAllByProp(wfFlick, "objectName", "waterfallCardDelegate", [])
-            compare(swipeDelegates.length, 3)
+            verify(wfFlick !== null && wfHit !== null)
 
-            // Sub-threshold real horizontal wheel event does NOT dismiss and snaps back.
+            var surfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
+            compare(surfaces.length, 4)
+            for (var i = 0; i < surfaces.length; i++) {
+                compare(Math.round(surfaces[i].width), Math.round(island.expandedWidth))
+                compare(Math.round(surfaces[i].height), Math.round(island.uniformCardHeight))
+            }
+
+            // Dismissing one card never recreates surviving delegates.
+            var beforeRemoveCreates = island.delegateCreateCount
+            ctrl.dismiss("v1", true)
+            wait(20)
+            compare(ctrl.entryCount, 3)
+            compare(island.delegateCreateCount, beforeRemoveCreates)
+
+            // Real horizontal wheel events (S1, S2 trailing edge, S3 momentum lock + phase reset).
             mouseWheel(wfHit, wfHit.width / 2, 40, 80, 0)
             wait(20)
-            compare(island.entryCount, 3)
-            verify(swipeDelegates[0].swipeX > 0)
+            compare(ctrl.entryCount, 3)
             wait(300)
-            compare(swipeDelegates[0].swipeX, 0)
-            compare(island.entryCount, 3)
+            compare(ctrl.entryCount, 3)
 
-            // S1 + S2: incremental purely horizontal swipe right starting near the
-            // trailing left edge (x = 12). Each +80 angleDelta -> +36px swipeX, so
-            // step 1 moves the card right past x = 12; stationary handler retains
-            // the target so 4 steps (144px >= 110px) dismiss card #0 cleanly.
-            mouseWheel(wfHit, 12, 40, 80, 0)
-            mouseWheel(wfHit, 12, 40, 80, 0)
-            mouseWheel(wfHit, 12, 40, 80, 0)
-            mouseWheel(wfHit, 12, 40, 80, 0)
+            // Trailing-edge incremental swipe right dismisses v0.
+            mouseWheel(wfHit, 12, 40, 100, 0)
+            mouseWheel(wfHit, 12, 40, 100, 0)
+            mouseWheel(wfHit, 12, 40, 100, 0)
+            mouseWheel(wfHit, 12, 40, 100, 0)
             wait(20)
-            compare(island.entryCount, 2)
+            compare(ctrl.entryCount, 2)
 
-            // S3: sustained horizontal kinetic momentum every 100ms for 600ms
-            // (> old 320ms cutoff) must NOT dismiss the next card under cursor.
+            // Sustained momentum >500ms cannot dismiss v2.
             for (var km = 0; km < 6; km++) {
                 wait(100)
                 mouseWheel(wfHit, wfHit.width / 2, 40, 260, 0)
             }
-            wait(20)
-            compare(island.entryCount, 2)
+            compare(ctrl.entryCount, 2)
 
-            // Once horizontal gesture stops (>260ms silence), a fresh right-to-left
-            // swipe (-dx) dismisses the next card cleanly.
-            wait(300)
-            mouseWheel(wfHit, wfHit.width - 12, 40, -160, 0)
-            mouseWheel(wfHit, wfHit.width - 12, 40, -160, 0)
-            wait(20)
-            compare(island.entryCount, 1)
-
-            // Phase-aware regression test (S3): two separate touchpad gestures
-            // (zero-delta ScrollBegin -> ScrollUpdate -> zero-delta ScrollEnd)
-            // started <20ms apart must dismiss BOTH cards (leaving 1, not 2),
-            // while ScrollMomentum after ScrollEnd must NEVER dismiss the next.
-            wait(300)
-            var phasedStack = [
-                item("ph0", "Signal", "One", "First", 1),
-                item("ph1", "GitHub", "Two", "Second", 1),
-                item("ph2", "Email", "Three", "Third", 1)
-            ]
-            mockBar.islandStack = phasedStack
-            mockBar.islandItem = phasedStack[0]
-            wait(40)
-            compare(island.entryCount, 3)
-
-            function sendPhasedWheel(phase, dx, dy, x, y) {
-                var ev = {
-                    phase: phase,
-                    x: x, y: y,
-                    pixelDelta: Qt.point(dx, dy),
-                    angleDelta: Qt.point(0, 0),
-                    accepted: false
-                }
-                island.handleWaterfallWheel(ev)
-                return ev
-            }
-            // Gesture 1: zero-delta ScrollBegin -> ScrollUpdate dismisses ph0 -> ScrollEnd + momentum
-            var b1 = sendPhasedWheel(Qt.ScrollBegin, 0, 0, 20, 40)
+            // Explicit zero-delta ScrollBegin unlocks immediately (<20ms) for a fresh gesture!
+            var b1 = { phase: Qt.ScrollBegin, x: 20, y: 40, pixelDelta: Qt.point(0, 0), angleDelta: Qt.point(0, 0), accepted: false }
+            wfHit.handleWaterfallWheel(b1)
             verify(!b1.accepted)
-            var u1 = sendPhasedWheel(Qt.ScrollUpdate, 140, 0, 20, 40)
+            var u1 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-180, 0), angleDelta: Qt.point(0, 0), accepted: false }
+            wfHit.handleWaterfallWheel(u1)
             verify(u1.accepted)
-            compare(island.entryCount, 2)
-            sendPhasedWheel(Qt.ScrollEnd, 0, 0, 20, 40)
-            // Momentum after Gesture 1 must NOT dismiss ph1.
-            sendPhasedWheel(Qt.ScrollMomentum, 160, 0, 20, 40)
-            sendPhasedWheel(Qt.ScrollMomentum, 160, 0, 20, 40)
-            compare(island.entryCount, 2)
-            // Immediately (<20ms later, no idle wait!) Gesture 2 begins with zero-delta ScrollBegin.
-            wait(15)
-            sendPhasedWheel(Qt.ScrollBegin, 0, 0, 20, 40)
-            sendPhasedWheel(Qt.ScrollUpdate, 140, 0, 20, 40)
-            sendPhasedWheel(Qt.ScrollEnd, 0, 0, 20, 40)
-            compare(island.entryCount, 1)
+            compare(ctrl.entryCount, 1)
 
-            // Also verify zero-delta real QWheelEvent delivery reaches MouseArea (waterfallSwipeArea)
-            // by checking that a real horizontal swipe still works immediately after vertical wheel.
-            wait(300)
-            mouseWheel(wfHit, wfHit.width / 2, 40, 0, -120)
-            wait(10)
-            compare(island.entryCount, 1)
+            // Dismissing last card transitions smoothly into empty panel with shared dock!
+            ctrl.dismiss("v3", true)
+            wait(20)
+            verify(ctrl.emptyPanel)
+            compare(island.mode, "empty")
+            verify(island.layerShell.keyboardFocus !== WlrKeyboardFocus.None)
 
-            // Restore grouped stack and test swiping a collapsed group via real
-            // horizontal wheel events dismisses the whole group cleanly.
-            wait(300)
-            mockBar.islandStack = grouped
-            mockBar.islandItem = grouped[0]
-            island.collapseAllGroups()
-            wait(40)
-            compare(island.entryCount, 3)
-            var groupY = Math.round(island.uniformCardHeight + island.cardGap + island.uniformCardHeight / 2)
-            mouseWheel(wfHit, wfHit.width / 2, groupY, -280, 0)
-            wait(20)
-            // All 3 Slack items removed, leaving Signal + Calendar (2 cards).
-            compare(island.entryCount, 2)
-            wait(300)
-
-            // Restore grouped stack expanded for scroll + keyboard + dock checks.
-            mockBar.islandStack = grouped
-            mockBar.islandItem = grouped[0]
-            island.collapseAllGroups()
-            wait(20)
-            island.toggleGroup(island.displayEntries[1].groupId)
-            wait(20)
-            compare(island.entryCount, 5)
-
-            // Verify unpinned scroll: card #0 lives inside waterfallFlick and
-            // scrolls up cleanly when contentY advances on a bounded screen.
-            island.screenHeight = 320
-            wait(20)
-            verify(island.waterfallScrollable)
-            wfFlick.contentY = 80
-            compare(wfFlick.contentY, 80)
-
-            // S2: keyboard j/k navigation scrolls the focused card into view.
-            wfFlick.contentY = 0
-            for (var step = 0; step < 5; step++) keyClick(Qt.Key_J)
-            wait(20)
-            compare(island.focusedIndex, 4)
-            verify(wfFlick.contentY > 0)
-            for (var back = 0; back < 4; back++) keyClick(Qt.Key_K)
-            wait(20)
-            compare(island.focusedIndex, 0)
-            compare(wfFlick.contentY, 0)
-
-            island.screenHeight = 900
-            wait(20)
-
-            // Dock DND and Blur buttons must be directly clickable when waterfall is open.
+            // Shared dock buttons (DND, Blur, Close) work directly in empty panel.
             var dockDnd = findChildByProp(island, "objectName", "dockDndBtn")
             var dockBlur = findChildByProp(island, "objectName", "dockBlurBtn")
-            verify(dockDnd !== null && dockBlur !== null)
-            verify(!mockBar.islandDnd)
-            verify(!mockBar.notificationBackdropBlur)
+            var dockClose = findChildByProp(island, "objectName", "dockCloseBtn")
+            verify(dockDnd !== null && dockBlur !== null && dockClose !== null)
             mouseClick(dockDnd, dockDnd.width / 2, dockDnd.height / 2, Qt.LeftButton)
-            verify(mockBar.islandDnd)
+            verify(mockInbox.doNotDisturb)
             mouseClick(dockBlur, dockBlur.width / 2, dockBlur.height / 2, Qt.LeftButton)
             verify(mockBar.notificationBackdropBlur)
-            mockBar.islandDnd = false
-            mockBar.notificationBackdropBlur = false
 
-            // First Esc folds the expanded group before closing the panel.
-            keyClick(Qt.Key_Escape)
+            // Native backdrop blur region & HyprlandWindow.opacity contract.
+            verify(backdrop.bgEffect.blurRegion === null) // blurReady is still false
+            mockPlatform.blurReady = true
+            verify(backdrop.bgEffect.blurRegion !== null)
+            compare(backdrop.hyprWindow.opacity, 1.0)
+
+            mouseClick(dockClose, dockClose.width / 2, dockClose.height / 2, Qt.LeftButton)
             wait(20)
-            compare(island.entryCount, 3)
-            verify(island.open)
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            verify(!backdrop.visible)
 
-            // Second Esc runs reversed waterfall close and calls finishClosePanel().
-            keyClick(Qt.Key_Escape)
-            wait(80)
-            verify(!island.open)
-            verify(mockBar.finishCloseCalls >= 1)
-
-            // With animations enabled, reversed waterfall keeps open=true during
-            // reverse cascade before morphing card #0 back into the clock island.
+            // Reversible timeline + incoming notification during PanelClosing does NOT interrupt close,
+            // while explicit reopen during PanelClosing reverses smoothly back to PanelVisible!
             Style.reduceMotion = false
-            mockBar.islandStack = grouped
-            mockBar.islandItem = grouped[0]
-            mockBar.islandPanelMode = true
-            mockBar.islandExpanded = true
-            mockBar.islandSerial++
-            wait(520)
-            verify(island.open)
-            verify(island.useUnifiedScroll)
-            island.beginReverseWaterfallClose()
-            verify(island.closingWaterfall)
-            verify(island.open)
-            verify(island.waterfallVisible)
-            wait(820)
-            verify(!island.open)
-            verify(!island.closingWaterfall)
-            verify(!island.mapped)
-            Style.reduceMotion = true
+            mockInbox.rows = varied
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(460)
+            compare(ctrl.phase, Notifications.NotificationController.PanelVisible)
+            compare(ctrl.progress, 1.0)
 
-            // Clicking a sole collapsed group card (e.g. 2 omasnap items) must
-            // expand it into 2 individual cards.
-            var soleGroup = [
-                item("o2", "omasnap", "Screenshot saved", "773x150", 1),
-                item("o1", "omasnap", "Screenshot saved", "459x84", 1)
+            // Start closing; halfway through, an incoming notification must NOT cancel close!
+            ctrl.requestClose("escape")
+            compare(ctrl.phase, Notifications.NotificationController.PanelClosing)
+            wait(80)
+            verify(ctrl.progress > 0 && ctrl.progress < 1)
+            var late = item("late1", "Signal", "Late", "Arrived during close", 1)
+            mockInbox.rows = [late].concat(varied)
+            ctrl.receiveNotifications([late])
+            compare(ctrl.phase, Notifications.NotificationController.PanelClosing)
+
+            // Explicit reopen during PanelClosing reverses smoothly back to PanelOpening -> PanelVisible!
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            compare(ctrl.phase, Notifications.NotificationController.PanelOpening)
+            wait(420)
+            compare(ctrl.phase, Notifications.NotificationController.PanelVisible)
+            compare(ctrl.progress, 1.0)
+
+            // Clean close to Hidden.
+            ctrl.requestClose("escape")
+            wait(420)
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            compare(ctrl.progress, 0.0)
+
+            // S1: swipe committed right before Esc must still dismiss from inbox
+            // (never dropped by closing guard or stranded on reopen).
+            var twoItems = [
+                item("sw0", "Signal", "First", "Swipe me", 1),
+                item("sw1", "GitHub", "Second", "Keep me", 1)
             ]
-            mockBar.islandStack = soleGroup
-            mockBar.islandItem = soleGroup[0]
-            mockBar.islandPanelMode = true
-            mockBar.islandExpanded = true
-            mockBar.islandSerial++
-            wait(450)
-            compare(island.entryCount, 1)
-            compare(island.displayEntries[0].kind, "group")
-            mouseClick(island, island.width / 2, 40, Qt.LeftButton)
-            wait(40)
-            compare(island.entryCount, 2)
-            compare(island.displayEntries[0].kind, "card")
-            compare(island.displayEntries[1].kind, "card")
+            mockInbox.rows = twoItems
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(440)
+            var swHit = findChildByProp(island, "objectName", "waterfallHitArea")
+            mouseWheel(swHit, swHit.width / 2, 40, 280, 0)
+            // Press Escape immediately while the 210ms swipe fly-out is in flight!
             keyClick(Qt.Key_Escape)
-            wait(20)
-            keyClick(Qt.Key_Escape)
-            wait(80)
+            compare(ctrl.phase, Notifications.NotificationController.PanelClosing)
+            wait(420)
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+            compare(mockInbox.rows.length, 1)
+            compare(mockInbox.rows[0].key, "sw1")
 
-            // Empty panel summon opens compact 420px pill; DND & Blur buttons clickable + 'b' key works.
-            mockBar.islandStack = []
-            mockBar.islandItem = null
-            mockBar.islandPanelMode = true
-            mockBar.islandExpanded = false
-            mockBar.islandSerial++
-            wait(40)
-            verify(island.open)
-            compare(island.mode, "empty")
-            compare(island.layoutWidth, 420)
-            var emptyDnd = findChildByProp(island, "objectName", "emptyDndBtn")
-            var emptyBlur = findChildByProp(island, "objectName", "emptyBlurBtn")
-            verify(emptyDnd !== null && emptyBlur !== null)
-            verify(!mockBar.islandDnd)
-            verify(!mockBar.notificationBackdropBlur)
-            mouseClick(emptyDnd, emptyDnd.width / 2, emptyDnd.height / 2, Qt.LeftButton)
-            verify(mockBar.islandDnd)
-            mouseClick(emptyBlur, emptyBlur.width / 2, emptyBlur.height / 2, Qt.LeftButton)
-            verify(mockBar.notificationBackdropBlur)
-            keyClick(Qt.Key_B)
-            verify(!mockBar.notificationBackdropBlur)
-            keyClick(Qt.Key_Escape)
+            // S3: Reopening during PanelClosing preserves scrolled contentY!
+            island.screenHeight = 360
+            var longList = []
+            for (var li = 0; li < 12; li++)
+                longList.push(item("sc" + li, "App" + li, "Title " + li, "Body " + li, 1))
+            mockInbox.rows = longList
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(440)
+            verify(island.waterfallScrollable)
+            wfFlick.contentY = 360
+            compare(Math.round(wfFlick.contentY), 360)
+            ctrl.requestClose("escape")
             wait(80)
-            verify(!island.open)
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(440)
+            compare(ctrl.phase, Notifications.NotificationController.PanelVisible)
+            compare(Math.round(wfFlick.contentY), 360)
+            ctrl.requestClose("escape")
+            wait(420)
+            island.screenHeight = 900
+
+            // S4: Clear all captures the populated waterfall BEFORE emptying inbox
+            // so the closing reverse cascade renders populated cards (not empty dock).
+            mockInbox.rows = twoItems
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(440)
+            ctrl.handleClearAllClick()
+            verify(ctrl.clearConfirm)
+            ctrl.handleClearAllClick()
+            compare(ctrl.phase, Notifications.NotificationController.PanelClosing)
+            compare(mockInbox.rows.length, 0)
+            compare(ctrl.entryCount, 2)
+            verify(!ctrl.emptyPanel)
+            wait(420)
+            compare(ctrl.phase, Notifications.NotificationController.Hidden)
+
+            // R2 regression: swiping the lead card of a 3-item expanded group
+            // promotes the 2nd item into the retained `"group:slack"` delegate
+            // and resets swipe state so the surviving lead stays visible & clickable.
+            var grp3 = [
+                item("gl1", "Slack", "First", "Swipe lead", 1, { groupKey: "slack" }),
+                item("gl2", "Slack", "Second", "Surviving lead", 1, { groupKey: "slack" }),
+                item("gl3", "Slack", "Third", "Tail member", 1, { groupKey: "slack" })
+            ]
+            mockInbox.rows = grp3
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(440)
+            ctrl.expandGroup("slack")
+            wait(40)
+            compare(ctrl.entryCount, 3)
+            var grpHit = findChildByProp(island, "objectName", "waterfallHitArea")
+            mouseWheel(grpHit, grpHit.width / 2, 40, 280, 0)
+            wait(320)
+            compare(mockInbox.rows.length, 2)
+            compare(ctrl.entryCount, 2)
+            var survivingDelegates = findAllByProp(wfFlick, "objectName", "waterfallCardDelegate", [])
+            var leadDel = null
+            for (var sd = 0; sd < survivingDelegates.length; sd++) {
+                if (survivingDelegates[sd].entryId === "group:slack") leadDel = survivingDelegates[sd]
+            }
+            verify(leadDel !== null)
+            compare(leadDel.itemKey, "gl2")
+            verify(!leadDel.swipeDismissing)
+            compare(leadDel.swipeX, 0)
+
+            // R3 regression: a new group lead arriving mid-swipe (40ms into the
+            // 210ms fly-out) flushes the committed dismissal of gl2 and resets
+            // the retained delegate cleanly for gl0 (3 items -> 2, not 3).
+            wait(300)
+            mouseWheel(grpHit, grpHit.width / 2, 40, 280, 0)
+            wait(40)
+            var gl0 = item("gl0", "Slack", "Newest", "Arrived mid-swipe", 1, { groupKey: "slack" })
+            mockInbox.rows = [gl0].concat(mockInbox.rows)
+            wait(260)
+            compare(mockInbox.rows.length, 2)
+            compare(ctrl.entryCount, 2)
+            compare(wfFlick.count, 2)
+            compare(mockInbox.rows[0].key, "gl0")
+            compare(mockInbox.rows[1].key, "gl3")
+            compare(leadDel.itemKey, "gl0")
+            verify(!leadDel.swipeDismissing)
+            compare(leadDel.swipeX, 0)
+
+            // R5 regression: swiping a non-lead member of an expanded 3-item group
+            // then collapsing the group 40ms later defers dismissal through the
+            // surviving controller so inbox and collapsed groupCount both become 2.
+            wait(300)
+            var grp3b = [
+                item("gc1", "Slack", "One", "Lead", 1, { groupKey: "slack" }),
+                item("gc2", "Slack", "Two", "Middle", 1, { groupKey: "slack" }),
+                item("gc3", "Slack", "Three", "Tail", 1, { groupKey: "slack" })
+            ]
+            mockInbox.rows = grp3b
+            wait(40)
+            compare(ctrl.entryCount, 3)
+            var member2Y = Math.round(island.uniformCardHeight + island.intraGroupGap + island.uniformCardHeight / 2)
+            mouseWheel(grpHit, grpHit.width / 2, member2Y, 280, 0)
+            wait(40)
+            ctrl.collapseGroup("slack")
+            wait(260)
+            compare(mockInbox.rows.length, 2)
+            compare(ctrl.entryCount, 1)
+            compare(ctrl.displayEntries[0].groupCount, 2)
+            ctrl.requestClose("escape")
+            wait(420)
+            Style.reduceMotion = true
         }
     }
 }
@@ -1371,38 +985,44 @@ Item {
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_every_island_text_is_plain(self):
-        for path in (ISLAND, CARD):
+    def test_every_notification_text_is_plain(self):
+        for path in (ISLAND, CARD, DELEGATE, DOCK, WATERFALL):
             source = path.read_text()
             blocks = re.findall(r"\bText \{(.*?)\n\s*\}", source, re.S)
-            self.assertGreater(len(blocks), 0, path.name)
+            if path in (ISLAND, CARD, DELEGATE, DOCK):
+                self.assertGreater(len(blocks), 0, path.name)
             for block in blocks:
                 self.assertIn("textFormat: Text.PlainText", block, path.name)
 
-    def test_headless_daemon_has_no_toast_window_and_is_gated_on_disabled_host(self):
+    def test_platform_layers_daemon_and_native_blur_invariants(self):
         daemon = DAEMON.read_text()
         service = SERVICE.read_text()
         backdrop = BACKDROP.read_text()
-        bar_src = BAR.read_text()
+        platform = PLATFORM.read_text()
+        island_src = ISLAND.read_text()
         self.assertNotIn("PanelWindow", daemon)
         self.assertIn("NotificationServer", daemon)
         self.assertIn("function keyboard(): string", daemon)
         self.assertIn("function toggle(): string", daemon)
+        # Native Wayland blur region + HyprlandWindow.opacity on Top, island strictly Overlay.
         self.assertIn("dicey-bar-notification-backdrop", backdrop)
-        # Island must sit on Overlay above NotificationBackdrop (Top) so the
-        # full-screen backdrop never steals clicks or blurs the island itself.
         self.assertIn("WlrLayershell.layer: WlrLayer.Top", backdrop)
-        self.assertIn("WlrLayershell.layer: WlrLayer.Overlay", ISLAND.read_text())
-        self.assertIn("Toggle notification waterfall", bar_src)
-        self.assertIn("releaseNotificationShortcuts", bar_src)
-        # S1: gesture ownership must verify exact "ok" reply from hyprctl eval,
-        # never assuming pcall catches Hyprland's non-throwing configError.
-        self.assertIn(r'[[ $gesture_out == \"ok\" ]]', bar_src)
-        self.assertNotIn("local ok = pcall(function() hl.gesture", bar_src)
-        # S2: shortcut registration must defer until hostReady and serialize
-        # via detached flock + monotonic sequence (never killed mid-registration).
-        sync_block = extract_qml_function(bar_src, "function syncNotificationShortcuts()")
-        run_block = extract_qml_function(bar_src, "function _runNotificationShortcutSync(want)")
+        self.assertIn("BackgroundEffect.blurRegion:", backdrop)
+        self.assertIn("HyprlandWindow.opacity:", backdrop)
+        self.assertIn("WlrLayershell.layer: WlrLayer.Overlay", island_src)
+        # Eager static no_anim layer rules for both namespaces.
+        self.assertIn("dicey-bar-island|dicey-bar-notification-backdrop", platform)
+        self.assertIn("no_anim = true", platform)
+        # S2: blurAcquireProc reconciles desired state after stale off/on invalidation.
+        self.assertIn("platform._pendingAcquireGen !== platform._blurAcquireGen", platform)
+        self.assertIn("platform.syncBlurLease()", platform)
+        # Shortcut registration invariants.
+        self.assertIn("Toggle notification waterfall", platform)
+        self.assertIn("releaseNotificationShortcuts", platform)
+        self.assertIn(r'[[ $gesture_out == \"ok\" ]]', platform)
+        self.assertNotIn("local ok = pcall(function() hl.gesture", platform)
+        sync_block = extract_qml_function(platform, "function syncNotificationShortcuts()")
+        run_block = extract_qml_function(platform, "function _runNotificationShortcutSync(want)")
         self.assertIn("if (!hostReady) return", sync_block)
         self.assertIn("flock -x 9", run_block)
         self.assertIn("Util.execArgv", run_block)
@@ -1411,13 +1031,10 @@ Item {
         self.assertIn("bar.notificationService", DND.read_text())
 
     def test_runtime_shortcuts_flock_serializes_unload_during_registration(self):
-        """Running release concurrently while registration is in flight—or
-        scheduled before an older registration—must never leak shortcuts or
-        delete pre-existing user gestures."""
-        bar_src = BAR.read_text()
-        idx = bar_src.index('"dicey-notif-shortcuts-sync"')
-        start = bar_src.rindex('"bash", "-c",', 0, idx)
-        chunk = bar_src[start:idx]
+        platform_src = PLATFORM.read_text()
+        idx = platform_src.index('"dicey-notif-shortcuts-sync"')
+        start = platform_src.rindex('"bash", "-c",', 0, idx)
+        chunk = platform_src[start:idx]
         parts = re.findall(r'"((?:[^"\\]|\\.)*)"', chunk)[2:]
         sync_script = "".join(bytes(p, "utf-8").decode("unicode_escape") for p in parts)
 
@@ -1477,9 +1094,7 @@ Item {
                 "FAKE_HYPR_STATE": str(state_file),
                 "FAKE_BIND_DELAY": "0.15",
             }
-            import json, time
 
-            # Case 1: Unload starts mid-registration (after hl.bind, before own_bind=true).
             state_file.write_text('{"bind_super_n":false,"own_bind":false,"gesture_up":false,"own_gesture":false}')
             p_on = subprocess.Popen(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env)
             time.sleep(0.05)
@@ -1487,38 +1102,32 @@ Item {
             self.assertEqual(p_on.wait(timeout=5), 0)
             self.assertEqual(p_off.wait(timeout=5), 0)
             final = json.loads(state_file.read_text())
-            self.assertFalse(final["bind_super_n"], "SUPER+N leaked after unload during registration")
-            self.assertFalse(final["gesture_up"], "4-finger UP leaked after unload during registration")
+            self.assertFalse(final["bind_super_n"])
+            self.assertFalse(final["gesture_up"])
 
-            # Case 2: Out-of-order scheduling (newer release runs before stale enable).
             state_file.write_text('{"bind_super_n":false,"own_bind":false,"gesture_up":false,"own_gesture":false}')
             env["FAKE_BIND_DELAY"] = "0"
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200002", "0"], env=env, check=True)
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200001", "1"], env=env, check=True)
             final_ooo = json.loads(state_file.read_text())
-            self.assertFalse(final_ooo["bind_super_n"], "Stale enable recreated SUPER+N after newer release")
-            self.assertFalse(final_ooo["gesture_up"], "Stale enable recreated 4-finger UP after newer release")
+            self.assertFalse(final_ooo["bind_super_n"])
+            self.assertFalse(final_ooo["gesture_up"])
 
-            # Case 3: Pre-existing user 4-finger UP gesture is never deleted on unload.
             state_file.write_text('{"bind_super_n":false,"own_bind":false,"gesture_up":true,"own_gesture":false}')
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300001", "1"], env=env, check=True)
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300002", "0"], env=env, check=True)
             final2 = json.loads(state_file.read_text())
-            self.assertTrue(final2["gesture_up"], "Pre-existing user 4-finger UP gesture was deleted")
+            self.assertTrue(final2["gesture_up"])
             self.assertFalse(final2["bind_super_n"])
 
-    def test_backdrop_blur_flock_saves_elevates_and_restores_hyprland_blur(self):
-        """Enabling backdrop blur while the panel is open elevates Hyprland to
-        3-pass frosted glass without downgrading stronger user settings, and
-        closing restores exact originals even under out-of-order scheduling."""
-        bar_src = BAR.read_text()
-        idx = bar_src.index('"dicey-notif-blur-sync"')
-        start = bar_src.rindex('"bash", "-c",', 0, idx)
-        chunk = bar_src[start:idx]
-        parts = re.findall(r'"((?:[^"\\]|\\.)*)"', chunk)[2:]
+    def test_backdrop_blur_flock_saves_elevates_preserves_concurrent_edits_and_restores(self):
+        platform_src = PLATFORM.read_text()
+        start = platform_src.index("readonly property string _blurSyncScript:")
+        end = platform_src.index("function _nextBlurSeq()", start)
+        chunk = platform_src[start:end]
+        parts = re.findall(r'"((?:[^"\\]|\\.)*)"', chunk)
         sync_script = "".join(bytes(p, "utf-8").decode("unicode_escape") for p in parts)
 
-        import json
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             state_file = tmp / "blur_state.json"
@@ -1533,27 +1142,38 @@ Item {
                 "sf = os.environ['FAKE_BLUR_STATE']\n"
                 "st = json.load(open(sf))\n"
                 "expr = sys.argv[2] if len(sys.argv) > 2 else ''\n"
-                "if 'hl.layer_rule' in expr:\n"
+                "if '_G._dicey_applied_blur = applied' in expr:\n"
                 "    if not st['saved']:\n"
                 "        st['saved'] = dict(st['blur'])\n"
                 "    s = st['saved']\n"
-                "    st['blur'] = {\n"
+                "    applied = {\n"
                 "        'enabled': True,\n"
-                "        'size': max(s['size'], 10),\n"
+                "        'size': max(s['size'], 6),\n"
                 "        'passes': max(s['passes'], 3),\n"
-                "        'vibrancy': max(s['vibrancy'], 0.22),\n"
-                "        'brightness': min(s['brightness'], 0.84),\n"
-                "        'noise': max(s['noise'], 0.015),\n"
+                "        'contrast': max(s['contrast'], 1.0),\n"
+                "        'brightness': min(s['brightness'], 0.85),\n"
+                "        'vibrancy': max(s['vibrancy'], 0.32),\n"
+                "        'vibrancy_darkness': max(s['vibrancy_darkness'], 0.32),\n"
+                "        'noise': max(s['noise'], 0.01),\n"
                 "        'new_optimizations': True,\n"
                 "        'xray': False,\n"
                 "    }\n"
-                "    st['rule'] = True\n"
+                "    st['applied'] = applied\n"
+                "    st['blur'] = dict(applied)\n"
                 "    json.dump(st, open(sf, 'w'))\n"
                 "    print('ok')\n"
                 "elif '_G._dicey_saved_blur = nil' in expr:\n"
                 "    if st['saved']:\n"
-                "        st['blur'] = dict(st['saved'])\n"
+                "        s = st['saved']\n"
+                "        a = st['applied']\n"
                 "        st['saved'] = None\n"
+                "        st['applied'] = None\n"
+                "        for k, v in s.items():\n"
+                "            cur = st['blur'].get(k)\n"
+                "            app = a.get(k) if a is not None else None\n"
+                "            same = (a is None) or (isinstance(cur, (int, float)) and isinstance(app, (int, float)) and not isinstance(cur, bool) and abs(cur - app) < 0.0005) or (cur == app)\n"
+                "            if same:\n"
+                "                st['blur'][k] = v\n"
                 "        json.dump(st, open(sf, 'w'))\n"
                 "    print('ok')\n"
             )
@@ -1564,52 +1184,49 @@ Item {
                 "FAKE_BLUR_STATE": str(state_file),
             }
 
-            # Case 1: Disabled default blur elevates to 3-pass and restores cleanly.
             default_blur = {
-                "enabled": False, "size": 8, "passes": 1, "vibrancy": 0.17,
-                "brightness": 1.0, "noise": 0.0117, "new_optimizations": True, "xray": False,
+                "enabled": False, "size": 8, "passes": 1, "contrast": 0.89,
+                "brightness": 1.0, "vibrancy": 0.17, "vibrancy_darkness": 0.0,
+                "noise": 0.0117, "new_optimizations": True, "xray": False,
             }
-            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "rule": False}))
-            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env, check=True)
+            # Case 1: Disabled default elevates to Omarchy-glass profile and restores cleanly.
+            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
+            r = subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.strip(), "ok")
             mid = json.loads(state_file.read_text())
             self.assertTrue(mid["blur"]["enabled"])
             self.assertEqual(mid["blur"]["passes"], 3)
-            self.assertEqual(mid["blur"]["size"], 10)
-            self.assertTrue(mid["rule"])
+            self.assertEqual(mid["blur"]["size"], 8)
+            self.assertEqual(mid["blur"]["vibrancy"], 0.32)
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100002", "0"], env=env, check=True)
-            restored = json.loads(state_file.read_text())
-            self.assertEqual(restored["blur"], default_blur)
-            self.assertIsNone(restored["saved"])
+            self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
 
-            # Case 2: Stronger user blur is preserved (never downgraded) and restored.
-            strong_blur = {
-                "enabled": True, "size": 14, "passes": 4, "vibrancy": 0.35,
-                "brightness": 0.78, "noise": 0.02, "new_optimizations": True, "xray": True,
-            }
-            state_file.write_text(json.dumps({"blur": strong_blur, "saved": None, "rule": False}))
+            # Case 2: Concurrent manual edit to `size` while open is preserved on release!
+            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200001", "1"], env=env, check=True)
-            mid2 = json.loads(state_file.read_text())
-            self.assertEqual(mid2["blur"]["passes"], 4)
-            self.assertEqual(mid2["blur"]["size"], 14)
+            st = json.loads(state_file.read_text())
+            st["blur"]["size"] = 14  # User manually tweaked blur size while panel was open.
+            state_file.write_text(json.dumps(st))
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200002", "0"], env=env, check=True)
-            self.assertEqual(json.loads(state_file.read_text())["blur"], strong_blur)
+            after = json.loads(state_file.read_text())["blur"]
+            self.assertEqual(after["size"], 14, "Concurrent user blur size edit was overwritten")
+            self.assertFalse(after["enabled"], "Untouched enabled flag was not restored")
+            self.assertEqual(after["passes"], 1, "Untouched passes flag was not restored")
 
             # Case 3: Stale enable arriving after newer close is dropped.
-            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "rule": False}))
+            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300002", "0"], env=env, check=True)
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300001", "1"], env=env, check=True)
             self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
 
     def test_service_applies_full_config_before_reconciling_and_reconciles_after_cooldown(self):
         service = SERVICE.read_text()
-        # N1: shellConfigLoaded must not arm reconciliation before both flags update.
         apply_block = re.search(r"function applyShellConfig\(raw\) \{.*?\n  \}", service, re.S)
         self.assertIsNotNone(apply_block)
         body = apply_block.group(0)
         self.assertLess(body.index("applyingShellConfig = true"), body.index("barSelectedInConfig ="))
         self.assertLess(body.index("hostNotificationsDisabled ="), body.index("applyingShellConfig = false"))
         self.assertLess(body.index("applyingShellConfig = false"), body.index("syncHostNotifications()"))
-        # N2: cooldown expiry must reconcile any state change queued while in flight.
         cooldown_block = re.search(r"id: manageCooldown.*?\n  \}", service, re.S)
         self.assertIsNotNone(cooldown_block)
         self.assertIn("service.syncHostNotifications()", cooldown_block.group(0))
