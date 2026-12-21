@@ -67,14 +67,17 @@ PanelWindow {
   readonly property real anchorOffset: Math.max(0, (bar.barSize - collapsedHeight) / 2)
 
   readonly property real cardPadX: compactLayout ? Style.space(12) : Style.space(16)
-  readonly property real cardPadY: compactLayout ? Style.space(10) : Style.space(12)
+  readonly property real cardPadY: compactLayout ? Style.space(12) : Style.space(14)
   readonly property real cardRadius: Style.space(14)
-  readonly property real uniformCardHeight: compactLayout ? Style.space(80) : Style.space(92)
+  readonly property real minCardHeight: compactLayout ? Style.space(74) : Style.space(82)
   readonly property real compactRailHeight: Style.space(32)
   readonly property bool showCompactRail: toastMode && stackCount > 1
+  readonly property real leadCardContentHeight: Math.max(
+    minCardHeight,
+    Math.ceil(toastCard.implicitHeight + cardPadY * 2))
   readonly property real leadCardExpandedHeight: Math.max(
     collapsedHeight,
-    uniformCardHeight + (showCompactRail ? compactRailHeight : 0))
+    leadCardContentHeight + (showCompactRail ? compactRailHeight : 0))
 
   // Starting geometry for card #0's morph (either the resting clock or the
   // stacked toast pill when expanding directly from a toast).
@@ -98,7 +101,7 @@ PanelWindow {
 
   // Bounded vertical budget inside the monitor height.
   readonly property real intraGroupGap: Style.space(4)
-  readonly property real interGroupGap: Style.space(10)
+  readonly property real interGroupGap: Style.space(18)
   readonly property real groupPeekRoom: Style.space(10)
   readonly property real dockHeight: Style.space(40)
   readonly property real dockGap: Style.space(10)
@@ -312,7 +315,7 @@ PanelWindow {
       onClicked: function(mouse) {
         if (!island.controller || !island.controller.interactive || !island.leadItem) return
         if (mouse.button === Qt.LeftButton)
-          island.controller.expandToastToPanel(pill.width, island.uniformCardHeight, island.cardRadius)
+          island.controller.expandToastToPanel(pill.width, island.leadCardContentHeight, island.cardRadius)
         else
           island.controller.dismiss(island.leadItem.key, false)
       }
@@ -359,7 +362,7 @@ PanelWindow {
         if (!island.controller || !island.controller.interactive || !island.leadItem) return
         if (mouse.button === Qt.LeftButton) {
           if (island.mode === "stack")
-            island.controller.expandToastToPanel(pill.width, island.uniformCardHeight, island.cardRadius)
+            island.controller.expandToastToPanel(pill.width, island.leadCardContentHeight, island.cardRadius)
           else
             island.controller.activate(island.leadItem.key)
         } else {
@@ -403,6 +406,7 @@ PanelWindow {
         }
 
         NotificationIslandCard {
+          id: toastCard
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
@@ -516,9 +520,10 @@ PanelWindow {
     controller: island.controller
     expandedWidth: island.expandedWidth
     swipeMargin: island.swipeMargin
-    uniformCardHeight: island.uniformCardHeight
+    minCardHeight: island.minCardHeight
     cardRadius: island.cardRadius
     cardPadX: island.cardPadX
+    cardPadY: island.cardPadY
     compactLayout: island.compactLayout
     groupPeekRoom: island.groupPeekRoom
     intraGroupGap: island.intraGroupGap

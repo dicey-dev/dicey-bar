@@ -729,11 +729,12 @@ Item {
             compare(Object.keys(ctrl.expandedGroups).length, 0)
         }
 
-        function test_03_uniform_thickness_zero_recreate_swipe_and_reversible_animation() {
+        function test_03_content_driven_height_scrollbar_group_rail_and_swipe() {
             var varied = [
                 item("v0", "Signal", "No body title", "", 1),
                 item("v1", "GitHub", "Short body", "One line", 1),
-                item("v2", "Email", "Long body", "Line one with lots of detail that wraps across multiple lines inside the notification card and cleanly elides without ever making this card taller than its siblings.", 1),
+                item("v2", "Email", "Long multi-line notification with generous detail",
+                     "Line one of a detailed notification.\nLine two explaining what changed across the workspace.\nLine three with extra context so this card grows naturally taller than short siblings.\nLine four without feeling cramped against the top or bottom glass border.", 1),
                 item("v3", "Calendar", "Standup", "Starts in 5 minutes", 1)
             ]
             mockInbox.rows = varied
@@ -745,10 +746,19 @@ Item {
 
             var surfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
             compare(surfaces.length, 4)
+            var minH = 99999
+            var maxH = 0
             for (var i = 0; i < surfaces.length; i++) {
                 compare(Math.round(surfaces[i].width), Math.round(island.expandedWidth))
-                compare(Math.round(surfaces[i].height), Math.round(island.uniformCardHeight))
+                verify(surfaces[i].height >= island.minCardHeight)
+                if (surfaces[i].height < minH) minH = surfaces[i].height
+                if (surfaces[i].height > maxH) maxH = surfaces[i].height
             }
+            // Long multi-line card grows naturally taller than short cards instead of cramping.
+            verify(maxH > minH + 20)
+
+            // Generous inter-group breathing room vs tight intra-group spacing.
+            verify(island.interGroupGap >= island.intraGroupGap * 4)
 
             // Dismissing one card never recreates surviving delegates.
             var beforeRemoveCreates = island.delegateCreateCount
@@ -788,7 +798,35 @@ Item {
             verify(u1.accepted)
             compare(ctrl.entryCount, 1)
 
-            // Dismissing last card transitions smoothly into empty panel with shared dock!
+            // Scrollbar floats cleanly outside the card column on long lists, and
+            // expanded groups render continuous left rails while standalone cards do not.
+            var many = []
+            for (var mi = 0; mi < 12; mi++) {
+                many.push(item("m" + mi, mi < 5 ? "T3 Code" : (mi < 9 ? "Zen" : "App" + mi),
+                               "Title " + mi, "Message body " + mi, 1,
+                               mi < 5 ? { groupKey: "t3" } : (mi < 9 ? { groupKey: "zen" } : {})))
+            }
+            mockInbox.rows = many
+            wait(20)
+            ctrl.expandGroup("t3")
+            ctrl.expandGroup("zen")
+            wait(40)
+            verify(island.waterfallScrollable)
+            var sb = findChildByProp(wfHit, "objectName", "waterfallScrollbar")
+            verify(sb !== null && sb.visible)
+            verify(sb.x >= wfHit.width)
+            var rails = findAllByProp(wfFlick, "objectName", "expandedGroupRail", [])
+            var visibleRails = 0
+            for (var ri = 0; ri < rails.length; ri++) {
+                if (rails[ri].visible) visibleRails++
+            }
+            verify(visibleRails >= 5)
+
+            // Clear back to a single item and dismiss it into empty panel.
+            ctrl.collapseGroup("t3")
+            ctrl.collapseGroup("zen")
+            mockInbox.rows = [item("v3", "Calendar", "Standup", "Starts in 5 minutes", 1)]
+            wait(20)
             ctrl.dismiss("v3", true)
             wait(20)
             verify(ctrl.emptyPanel)
@@ -962,7 +1000,7 @@ Item {
             mockInbox.rows = grp3b
             wait(40)
             compare(ctrl.entryCount, 3)
-            var member2Y = Math.round(island.uniformCardHeight + island.intraGroupGap + island.uniformCardHeight / 2)
+            var member2Y = Math.round(island.minCardHeight + island.intraGroupGap + island.minCardHeight / 2)
             mouseWheel(grpHit, grpHit.width / 2, member2Y, 280, 0)
             wait(40)
             ctrl.collapseGroup("slack")
@@ -1148,12 +1186,12 @@ Item {
                 "    s = st['saved']\n"
                 "    applied = {\n"
                 "        'enabled': True,\n"
-                "        'size': max(s['size'], 12),\n"
+                "        'size': max(s['size'], 14),\n"
                 "        'passes': max(s['passes'], 4),\n"
-                "        'contrast': max(s['contrast'], 1.0),\n"
-                "        'brightness': min(s['brightness'], 0.92),\n"
-                "        'vibrancy': max(s['vibrancy'], 0.45),\n"
-                "        'vibrancy_darkness': max(s['vibrancy_darkness'], 0.25),\n"
+                "        'contrast': max(s['contrast'], 1.04),\n"
+                "        'brightness': max(s['brightness'], 1.06),\n"
+                "        'vibrancy': max(s['vibrancy'], 0.72),\n"
+                "        'vibrancy_darkness': max(s['vibrancy_darkness'], 0.45),\n"
                 "        'noise': max(s['noise'], 0.008),\n"
                 "        'new_optimizations': True,\n"
                 "        'xray': False,\n"
@@ -1196,8 +1234,9 @@ Item {
             mid = json.loads(state_file.read_text())
             self.assertTrue(mid["blur"]["enabled"])
             self.assertEqual(mid["blur"]["passes"], 4)
-            self.assertEqual(mid["blur"]["size"], 12)
-            self.assertEqual(mid["blur"]["vibrancy"], 0.45)
+            self.assertEqual(mid["blur"]["size"], 14)
+            self.assertEqual(mid["blur"]["brightness"], 1.06)
+            self.assertEqual(mid["blur"]["vibrancy"], 0.72)
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100002", "0"], env=env, check=True)
             self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
 
@@ -1205,11 +1244,11 @@ Item {
             state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200001", "1"], env=env, check=True)
             st = json.loads(state_file.read_text())
-            st["blur"]["size"] = 14  # User manually tweaked blur size while panel was open.
+            st["blur"]["size"] = 18  # User manually tweaked blur size while panel was open.
             state_file.write_text(json.dumps(st))
             subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200002", "0"], env=env, check=True)
             after = json.loads(state_file.read_text())["blur"]
-            self.assertEqual(after["size"], 14, "Concurrent user blur size edit was overwritten")
+            self.assertEqual(after["size"], 18, "Concurrent user blur size edit was overwritten")
             self.assertFalse(after["enabled"], "Untouched enabled flag was not restored")
             self.assertEqual(after["passes"], 1, "Untouched passes flag was not restored")
 

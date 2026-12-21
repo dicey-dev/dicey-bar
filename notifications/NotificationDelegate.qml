@@ -26,9 +26,11 @@ Item {
   required property real gapAfter
   required property string revision
   required property real expandedWidth
-  required property real uniformCardHeight
+  required property real swipeMargin
+  required property real minCardHeight
   required property real cardRadius
   required property real cardPadX
+  required property real cardPadY
   required property bool compactLayout
   required property real groupPeekRoom
   required property real anchorStartWidth
@@ -72,19 +74,23 @@ Item {
     }
   }
   readonly property bool isCollapsedGroup: kind === "group"
+  readonly property bool isGroupTopVisual: groupExpanded && (bottomBar ? groupMemberIndex >= groupCount - 1 : groupMemberIndex === 0)
+  readonly property bool isGroupBottomVisual: groupExpanded && (bottomBar ? groupMemberIndex === 0 : groupMemberIndex >= groupCount - 1)
   readonly property bool critical: !!(entry && entry.item && entry.item.urgency === IslandModel.CRITICAL)
   readonly property bool kbFocused: !!(controller && controller.keyboardActive && controller.focusedId === entryId)
-  readonly property real surfaceSlotHeight: uniformCardHeight + (isCollapsedGroup ? groupPeekRoom : 0)
+  readonly property real cardHeight: Math.max(minCardHeight, Math.ceil(entryCardBody.implicitHeight + cardPadY * 2))
+  readonly property real surfaceSlotHeight: cardHeight + (isCollapsedGroup ? groupPeekRoom : 0)
 
   // Viewport-relative rank so closing a scrolled list collapses the visible
   // cards smoothly in place without jumping contentY back to the top.
-  readonly property real approxStep: Math.max(1, uniformCardHeight + Style.space(10))
+  readonly property real approxStep: Math.max(1, minCardHeight + Style.space(10))
   readonly property int visibleRank: {
     if (!listView) return index
     let rel = bottomBar
       ? (listView.contentY + listView.height) - (y + surfaceSlotHeight)
       : (y - listView.contentY)
-    return Math.max(0, Math.round(rel / approxStep))
+    if (rel < minCardHeight * 0.5) return 0
+    return Math.max(1, Math.round(rel / approxStep))
   }
   readonly property bool isVisualAnchor: visibleRank === 0
 
@@ -203,12 +209,48 @@ Item {
   width: listView ? listView.width : expandedWidth
   height: surfaceSlotHeight + gapAfter
 
+  // Continuous vertical accent rail in the left gutter linking all cards of an
+  // expanded group into one clear visual chapter, terminating cleanly before
+  // the wider inter-group gap. Inner rounded rect extends past non-cap ends
+  // inside a clipped container so adjacent delegates join seamlessly with zero
+  // semi-transparent overlap knots.
+  Item {
+    id: expandedGroupRail
+    objectName: "expandedGroupRail"
+    readonly property bool useGutter: cardDelegate.swipeMargin >= Style.space(14)
+    readonly property real railTop: cardDelegate.isGroupTopVisual ? Style.space(10) : 0
+    readonly property real railBottom: cardDelegate.isGroupBottomVisual
+      ? (cardDelegate.surfaceSlotHeight - Style.space(10))
+      : cardDelegate.height
+
+    visible: cardDelegate.groupExpanded && cardDelegate.trackP > 0.25 && railBottom > railTop
+    opacity: IslandModel.easeOutCubic(IslandModel.segment(cardDelegate.trackP, 0.30, 0.92))
+    x: useGutter
+      ? (cardMotionLayer.x - Style.space(10))
+      : (cardMotionLayer.x + Style.space(3))
+    y: railTop
+    width: Style.space(3)
+    height: Math.max(0, railBottom - railTop)
+    clip: true
+    z: useGutter ? 0 : 5
+
+    Rectangle {
+      width: parent.width
+      y: cardDelegate.isGroupTopVisual ? 0 : -width
+      height: parent.height
+        + (cardDelegate.isGroupTopVisual ? 0 : width)
+        + (cardDelegate.isGroupBottomVisual ? 0 : width)
+      radius: width / 2
+      color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.56)
+    }
+  }
+
   // Subtle behind-card dismissal reveal strip visible only while swiping.
   Rectangle {
     id: swipeRevealStrip
     visible: Math.abs(cardDelegate.swipeX) > 2
     width: cardDelegate.expandedWidth
-    height: cardDelegate.uniformCardHeight
+    height: cardDelegate.cardHeight
     x: Math.round((parent.width - width) / 2)
     y: cardDelegate.isCollapsedGroup && cardDelegate.bottomBar ? cardDelegate.groupPeekRoom : 0
     radius: cardDelegate.cardRadius
@@ -288,10 +330,10 @@ Item {
           y: (cardSurface.y + (cardDelegate.bottomBar ? -1 : 1) * peekClip.lipStep * peekClip.depth) - peekClip.y
           radius: cardSurface.radius
           color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                         cardDelegate.blurActive ? 0.68 : 0.96)
+                         cardDelegate.blurActive ? 0.46 : 0.96)
           border.width: 1
           border.color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                                (cardDelegate.blurActive ? 0.18 : 0.12) - 0.03 * peekClip.depth)
+                                (cardDelegate.blurActive ? 0.22 : 0.12) - 0.04 * peekClip.depth)
         }
       }
     }
@@ -303,8 +345,8 @@ Item {
         ? Math.round(cardDelegate.anchorStartWidth + (cardDelegate.expandedWidth - cardDelegate.anchorStartWidth) * cardDelegate.trackP)
         : cardDelegate.expandedWidth
       height: cardDelegate.isVisualAnchor
-        ? Math.round(cardDelegate.anchorStartHeight + (cardDelegate.uniformCardHeight - cardDelegate.anchorStartHeight) * cardDelegate.trackP)
-        : cardDelegate.uniformCardHeight
+        ? Math.round(cardDelegate.anchorStartHeight + (cardDelegate.cardHeight - cardDelegate.anchorStartHeight) * cardDelegate.trackP)
+        : cardDelegate.cardHeight
       x: Math.round((parent.width - width) / 2)
       y: cardDelegate.isVisualAnchor && cardDelegate.bottomBar
         ? (parent.height - height)
@@ -313,22 +355,22 @@ Item {
         ? (cardDelegate.anchorStartRadius + (cardDelegate.cardRadius - cardDelegate.anchorStartRadius) * cardDelegate.trackP)
         : cardDelegate.cardRadius
       color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                     cardDelegate.blurActive ? 0.78 : 0.98)
+                     cardDelegate.blurActive ? 0.56 : 0.98)
       border.width: cardDelegate.kbFocused ? Math.max(2, Style.space(2)) : 1
       border.color: cardDelegate.kbFocused
         ? Commons.Color.accent
         : (cardDelegate.critical
-            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.72)
+            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.78)
             : (cardHover.hovered
                 ? Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                          cardDelegate.blurActive ? 0.30 : 0.24)
+                          cardDelegate.blurActive ? 0.36 : 0.24)
                 : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                          cardDelegate.blurActive ? 0.22 : 0.14)))
+                          cardDelegate.blurActive ? 0.25 : 0.14)))
       clip: true
 
       Behavior on border.color { ColorAnimation { duration: Style.duration(110) } }
 
-      // Delicate upper glass sheen when frosted vapor backdrop is active.
+      // Luminous upper frosted-glass sheen letting bright vapor color shine through.
       Rectangle {
         anchors.fill: parent
         radius: parent.radius
@@ -336,13 +378,18 @@ Item {
         gradient: Gradient {
           GradientStop {
             position: 0.0
-            color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.055)
+            color: Qt.rgba(1, 1, 1, 0.085)
           }
-          GradientStop { position: 0.45; color: "transparent" }
+          GradientStop {
+            position: 0.52
+            color: Qt.rgba(1, 1, 1, 0.018)
+          }
+          GradientStop { position: 1.0; color: "transparent" }
         }
       }
 
-      // Crisp light-facing top specular hairline for sculpted glass separation.
+      // Crisp light-facing top specular hairline (accent-tinted on expanded group
+      // lead cards so the start of each expanded cluster anchors clearly).
       Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
@@ -350,8 +397,11 @@ Item {
         anchors.leftMargin: parent.radius
         anchors.rightMargin: parent.radius
         height: 1
-        color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                       cardDelegate.blurActive ? 0.16 : 0.08)
+        color: cardDelegate.groupExpanded && cardDelegate.isGroupLead
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.55)
+          : (cardDelegate.blurActive
+              ? Qt.rgba(1, 1, 1, 0.22)
+              : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.08))
         opacity: cardDelegate.trackP
       }
 
@@ -393,7 +443,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
         width: cardDelegate.expandedWidth
-        height: cardDelegate.uniformCardHeight
+        height: cardDelegate.cardHeight
         opacity: cardDelegate.isVisualAnchor
           ? IslandModel.easeOutCubic(IslandModel.segment(cardDelegate.trackP, 0.35, 0.90))
           : 1
