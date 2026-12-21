@@ -101,8 +101,8 @@ PanelWindow {
 
   // Full-screen vertical budget: waterfall flows all the way to the monitor
   // edge with no artificial bottom gap, and the dock lives inside the list.
-  readonly property real intraGroupGap: Style.space(4)
-  readonly property real interGroupGap: Style.space(18)
+  readonly property real intraGroupGap: Style.space(10)
+  readonly property real interGroupGap: Style.space(26)
   readonly property real groupPeekRoom: Style.space(10)
   readonly property real topMargin: bottomBar ? 0 : bar.topIslandMargin
   readonly property real effectiveScreenHeight: screenHeight > 0 ? screenHeight : Style.space(900)

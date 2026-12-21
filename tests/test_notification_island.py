@@ -766,8 +766,9 @@ Item {
             // Long multi-line card grows naturally taller than short cards instead of cramping.
             verify(maxH > minH + 20)
 
-            // Generous inter-group breathing room vs tight intra-group spacing.
-            verify(island.interGroupGap >= island.intraGroupGap * 4)
+            // Airy intra-group spacing (10px) with clear chapter break between groups (26px).
+            verify(island.intraGroupGap >= 10)
+            verify(island.interGroupGap >= island.intraGroupGap * 2.4)
 
             // Dismissing one card never recreates surviving delegates.
             var beforeRemoveCreates = island.delegateCreateCount
@@ -776,25 +777,23 @@ Item {
             compare(ctrl.entryCount, 3)
             compare(island.delegateCreateCount, beforeRemoveCreates)
 
-            // Real horizontal wheel events (S1, S2 trailing edge, S3 momentum lock + phase reset).
-            mouseWheel(wfHit, wfHit.width / 2, 40, 80, 0)
+            // Generous swipe give: a moderate accidental wiggle (~140px raw) must NOT dismiss!
+            mouseWheel(wfHit, wfHit.width / 2, 40, 320, 0)
             wait(20)
             compare(ctrl.entryCount, 3)
             wait(300)
             compare(ctrl.entryCount, 3)
 
-            // Trailing-edge incremental swipe right dismisses v0.
-            mouseWheel(wfHit, 12, 40, 100, 0)
-            mouseWheel(wfHit, 12, 40, 100, 0)
-            mouseWheel(wfHit, 12, 40, 100, 0)
-            mouseWheel(wfHit, 12, 40, 100, 0)
+            // Deliberate trailing-edge incremental swipe right past generous threshold dismisses v0.
+            for (var sw = 0; sw < 8; sw++)
+                mouseWheel(wfHit, 12, 40, 120, 0)
             wait(20)
             compare(ctrl.entryCount, 2)
 
             // Sustained momentum >500ms cannot dismiss v2.
             for (var km = 0; km < 6; km++) {
                 wait(100)
-                mouseWheel(wfHit, wfHit.width / 2, 40, 260, 0)
+                mouseWheel(wfHit, wfHit.width / 2, 40, 900, 0)
             }
             compare(ctrl.entryCount, 2)
 
@@ -802,9 +801,11 @@ Item {
             var b1 = { phase: Qt.ScrollBegin, x: 20, y: 40, pixelDelta: Qt.point(0, 0), angleDelta: Qt.point(0, 0), accepted: false }
             wfHit.handleWaterfallWheel(b1)
             verify(!b1.accepted)
-            var u1 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-180, 0), angleDelta: Qt.point(0, 0), accepted: false }
+            var u1 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-200, 0), angleDelta: Qt.point(0, 0), accepted: false }
+            var u2 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-200, 0), angleDelta: Qt.point(0, 0), accepted: false }
             wfHit.handleWaterfallWheel(u1)
-            verify(u1.accepted)
+            wfHit.handleWaterfallWheel(u2)
+            verify(u1.accepted && u2.accepted)
             compare(ctrl.entryCount, 1)
 
             // Full-screen bottom boundary: waterfall viewport reaches monitor edge
@@ -853,7 +854,7 @@ Item {
             verify(stickyHdr !== null && stickyHdr.visible)
             // Swiping horizontally on the pinned sticky header must NOT dismiss any card.
             var countBeforeHdrSwipe = ctrl.entryCount
-            mouseWheel(wfHit, wfHit.width / 2, 14, 280, 0)
+            mouseWheel(wfHit, wfHit.width / 2, 14, 900, 0)
             wait(30)
             compare(ctrl.entryCount, countBeforeHdrSwipe)
             // Clicking the sticky header collapses the T3 Code group and clears sticky state!
@@ -946,7 +947,8 @@ Item {
             ctrl.openPanel("shortcut", null, 0, 0, 0)
             wait(440)
             var swHit = findChildByProp(island, "objectName", "waterfallHitArea")
-            mouseWheel(swHit, swHit.width / 2, 40, 280, 0)
+            mouseWheel(swHit, swHit.width / 2, 40, 480, 0)
+            mouseWheel(swHit, swHit.width / 2, 40, 480, 0)
             // Press Escape immediately while the 210ms swipe fly-out is in flight!
             keyClick(Qt.Key_Escape)
             compare(ctrl.phase, Notifications.NotificationController.PanelClosing)
@@ -1007,7 +1009,8 @@ Item {
             compare(ctrl.entryCount, 3)
             var grpHit = findChildByProp(island, "objectName", "waterfallHitArea")
             // Swipe on card #0 below its inline group header (y = 72).
-            mouseWheel(grpHit, grpHit.width / 2, 72, 280, 0)
+            mouseWheel(grpHit, grpHit.width / 2, 72, 480, 0)
+            mouseWheel(grpHit, grpHit.width / 2, 72, 480, 0)
             wait(320)
             compare(mockInbox.rows.length, 2)
             compare(ctrl.entryCount, 2)
@@ -1025,7 +1028,8 @@ Item {
             // 210ms fly-out) flushes the committed dismissal of gl2 and resets
             // the retained delegate cleanly for gl0 (3 items -> 2, not 3).
             wait(300)
-            mouseWheel(grpHit, grpHit.width / 2, 72, 280, 0)
+            mouseWheel(grpHit, grpHit.width / 2, 72, 480, 0)
+            mouseWheel(grpHit, grpHit.width / 2, 72, 480, 0)
             wait(40)
             var gl0 = item("gl0", "Slack", "Newest", "Arrived mid-swipe", 1, { groupKey: "slack" })
             mockInbox.rows = [gl0].concat(mockInbox.rows)
@@ -1052,7 +1056,8 @@ Item {
             wait(40)
             compare(ctrl.entryCount, 3)
             var member2Y = Math.round(leadDel.height + 34)
-            mouseWheel(grpHit, grpHit.width / 2, member2Y, 280, 0)
+            mouseWheel(grpHit, grpHit.width / 2, member2Y, 480, 0)
+            mouseWheel(grpHit, grpHit.width / 2, member2Y, 480, 0)
             wait(40)
             ctrl.collapseGroup("slack")
             wait(260)
@@ -1096,20 +1101,21 @@ Item {
             var ovDots = findChildByProp(stDels[2], "objectName", "groupOverflowIndicator")
             verify(ovDots !== null && ovDots.visible)
 
-            // Expand 2-item group above remaining groups: FLIP visualContent glides
-            // smoothly (non-zero offset mid-flight) while ListView delegate y seams
-            // stay exact (next.y === prev.y + prev.height) with zero overlap!
+            // Expand 2-item group above remaining groups: newly unfolded sibling
+            // animates smoothly (`_unfoldP < 1` mid-flight), FLIP visualContent
+            // glides cards below, and ListView seams stay exact with zero overlap!
             ctrl.expandGroup("zen2")
             wait(30)
             var midDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
             midDels.sort(function(a, b) { return a.index - b.index })
             compare(midDels.length, 5)
-            // Displaced slack3 delegate should actively be gliding visually via FLIP.
+            verify(midDels[1]._unfoldP < 0.99)
             verify(Math.abs(midDels[2]._glideOffsetY) > 1)
-            wait(280)
+            wait(340)
             var expDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
             expDels.sort(function(a, b) { return a.index - b.index })
             compare(expDels.length, 5)
+            compare(Math.round(expDels[1]._unfoldP * 100), 100)
             for (var si = 0; si + 1 < expDels.length; si++) {
                 compare(Math.round(expDels[si + 1].y), Math.round(expDels[si].y + expDels[si].height))
                 compare(Math.round(expDels[si]._glideOffsetY), 0)
