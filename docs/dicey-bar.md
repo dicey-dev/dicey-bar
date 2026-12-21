@@ -116,8 +116,8 @@ usable.
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, hover any card or collapsed group and two-finger swipe
   left or right on a touchpad to slide it away in that direction, or right/middle
-  click or use the hover `×` to dismiss it; **Clear all** clears the inbox with
-  a two-step safeguard.
+  click (or press `d`/`Delete`) to dismiss it; **Clear all** clears the inbox
+  with a two-step safeguard.
 - **Disable the island:** set `"notificationIsland": false` in the `bar`
   section of `~/.config/omarchy/shell.json`.
 

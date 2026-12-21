@@ -383,14 +383,9 @@ Item {
           groupExpanded: cardDelegate.groupExpanded
           isGroupLead: cardDelegate.isGroupLead
           groupMemberIndex: cardDelegate.groupMemberIndex
-          showDismiss: cardHover.hovered || cardDelegate.kbFocused
           onGroupToggleClicked: {
             if (cardDelegate.controller && cardDelegate.controller.panelActive && cardDelegate.entry)
               cardDelegate.controller.toggleGroup(cardDelegate.groupId)
-          }
-          onDismissClicked: {
-            if (cardDelegate.controller && cardDelegate.controller.panelActive && cardDelegate.entry)
-              cardDelegate.controller.dismissEntry(cardDelegate.entry)
           }
         }
       }
