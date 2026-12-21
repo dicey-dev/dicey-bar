@@ -2010,7 +2010,7 @@ Item {
             }
           }
 
-          // Meniscus ambient edge highlight for parked/unseen notifications.
+          // Feathered Meniscus ambient edge highlight for parked/unseen notifications.
           readonly property bool showMeniscus: root.islandEnabled
             && centerModules.width > 0
             && !notificationIsland.open
@@ -2019,18 +2019,20 @@ Item {
             ? Commons.Color.urgent
             : Commons.Color.accent
           readonly property real meniscusAlpha: root.islandDnd
-            ? 0.42
-            : (root.islandUnseenCount > 0 ? 1.0 : 0.36)
+            ? 0.45
+            : (root.islandUnseenCount > 0 ? 0.95 : 0.42)
 
           Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.leftMargin: Style.space(2)
+            anchors.rightMargin: Style.space(2)
             anchors.bottom: root.position === "bottom" ? undefined : parent.bottom
             anchors.top: root.position === "bottom" ? parent.top : undefined
-            height: Math.round(parent.height * 0.45)
+            height: Math.round(parent.height * 0.5)
             radius: Math.max(0, parent.radius - 1)
             visible: centerIsland.showMeniscus
-            opacity: centerIsland.showMeniscus ? (root.islandUnseenCount > 0 && !root.islandDnd ? 0.18 : 0.06) : 0
+            opacity: centerIsland.showMeniscus ? (root.islandUnseenCount > 0 && !root.islandDnd ? 0.16 : 0.05) : 0
             gradient: Gradient {
               GradientStop {
                 position: 0.0
@@ -2045,7 +2047,7 @@ Item {
                   : Qt.rgba(centerIsland.meniscusTone.r, centerIsland.meniscusTone.g, centerIsland.meniscusTone.b, 1.0)
               }
             }
-            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
           }
 
           Rectangle {
@@ -2053,21 +2055,28 @@ Item {
             readonly property real targetFraction: root.islandInboxCount > 0
               ? IslandModel.meniscusFraction(root.islandInboxCount)
               : 0.35
+            readonly property real spanRatio: Math.min(0.92, 0.42 + targetFraction * 0.50)
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: root.position === "bottom" ? undefined : parent.bottom
             anchors.top: root.position === "bottom" ? parent.top : undefined
             height: Math.max(2, Style.space(2))
             width: centerIsland.showMeniscus
-              ? Math.max(Style.space(18), Math.round((parent.width - Style.space(12)) * targetFraction))
+              ? Math.max(Style.space(28), Math.round((parent.width - Style.space(8)) * spanRatio))
               : 0
             radius: height / 2
             visible: width > 0
-            color: centerIsland.meniscusTone
             opacity: centerIsland.showMeniscus ? centerIsland.meniscusAlpha : 0
-            Behavior on width {
-              NumberAnimation { duration: Style.duration(220); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            gradient: Gradient {
+              orientation: Gradient.Horizontal
+              GradientStop { position: 0.0; color: "transparent" }
+              GradientStop { position: 0.18; color: centerIsland.meniscusTone }
+              GradientStop { position: 0.82; color: centerIsland.meniscusTone }
+              GradientStop { position: 1.0; color: "transparent" }
             }
-            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on width {
+              NumberAnimation { duration: Style.duration(260); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
+            Behavior on opacity { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
           }
 
           HoverHandler { id: centerPillHover }
@@ -2333,6 +2342,10 @@ Item {
   property int islandHostCount: -1
   property var islandHovered: []
   property bool _backdropBlurRuleApplied: false
+  property var _activeBlurBackdrops: []
+  property bool _blurEverSynced: false
+  property int _blurSeq: 0
+  readonly property bool _wantsLiveBackdropBlur: hostReady && notificationBackdropBlur && _activeBlurBackdrops.length > 0
   property bool _shortcutsEverSynced: false
   property int _shortcutSeq: 0
 
@@ -2353,18 +2366,89 @@ Item {
         config.bar.notificationBackdropBlur = next
       })
     }
-    if (next) syncBackdropBlurRule()
+    syncBackdropBlurRule()
   }
 
   function toggleNotificationBackdropBlur() {
     setNotificationBackdropBlur(!notificationBackdropBlur)
   }
 
+  function setBackdropBlurActive(win, active) {
+    var next = _activeBlurBackdrops.filter(function(w) { return w !== win })
+    if (active) next.push(win)
+    if (next.length === _activeBlurBackdrops.length) return
+    _activeBlurBackdrops = next
+    syncBackdropBlurRule()
+  }
+
+  readonly property string _blurLockPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-blur.lock"
+  readonly property string _blurSeqPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-blur.seq"
+
+  function _nextBlurSeq() {
+    _blurSeq += 1
+    return String(Date.now()) + String(10000 + (_blurSeq % 90000))
+  }
+
+  // Elevate Hyprland's blur to lush 3-pass frosted glass ONLY while the
+  // notification backdrop is mapped with blur enabled, and cleanly restore the
+  // user's exact previous blur settings when it closes or the bar unloads.
+  function _runBackdropBlurSync(want) {
+    Util.execArgv(["bash", "-c",
+      "lock=$1; seqfile=$2; seq=$3; want=$4\n" +
+      "exec 9>\"$lock\" 2>/dev/null && flock -x 9 || true\n" +
+      "prev=$(cat \"$seqfile\" 2>/dev/null || echo 0)\n" +
+      "if [[ $prev =~ ^[0-9]+$ && $seq =~ ^[0-9]+$ ]] && (( 10#$seq < 10#$prev )); then exit 0; fi\n" +
+      "printf '%s\\n' \"$seq\" >\"$seqfile\"\n" +
+      "if [[ $want == 1 ]]; then\n" +
+      "  hyprctl eval '" +
+      "local keys = {\"enabled\",\"size\",\"passes\",\"vibrancy\",\"brightness\",\"noise\",\"new_optimizations\",\"xray\"}; " +
+      "if not _G._dicey_saved_blur then " +
+      "  local s = {}; for _, k in ipairs(keys) do s[k] = hl.get_config(\"decoration:blur:\" .. k) end; _G._dicey_saved_blur = s " +
+      "end; " +
+      "local s = _G._dicey_saved_blur; " +
+      "hl.config({ decoration = { blur = { " +
+      "  enabled = true, " +
+      "  size = math.max(s.size or 0, 10), " +
+      "  passes = math.max(s.passes or 0, 3), " +
+      "  vibrancy = math.max(s.vibrancy or 0, 0.22), " +
+      "  brightness = math.min(s.brightness or 1.0, 0.84), " +
+      "  noise = math.max(s.noise or 0, 0.015), " +
+      "  new_optimizations = true, " +
+      "  xray = false " +
+      "} } }); " +
+      "if not _G._dicey_blur_rule then " +
+      "  _G._dicey_blur_rule = true; " +
+      "  hl.layer_rule({ match = { namespace = \"^dicey-bar-notification-backdrop$\" }, blur = true, ignore_alpha = 0.01 }) " +
+      "end' >/dev/null 2>&1 || true\n" +
+      "else\n" +
+      "  hyprctl eval 'local s = _G._dicey_saved_blur; if s then _G._dicey_saved_blur = nil; hl.config({ decoration = { blur = s } }) end' >/dev/null 2>&1 || true\n" +
+      "fi\n",
+      "dicey-notif-blur-sync",
+      _blurLockPath,
+      _blurSeqPath,
+      _nextBlurSeq(),
+      want ? "1" : "0"])
+  }
+
   function syncBackdropBlurRule() {
-    if (!hostReady || !notificationBackdropBlur || _backdropBlurRuleApplied) return
-    _backdropBlurRuleApplied = true
-    Util.execArgv(["hyprctl", "eval",
-      'hl.layer_rule({ match = { namespace = "^dicey-bar-notification-backdrop$" }, blur = true, ignore_alpha = 0.05 })'])
+    if (!hostReady) return
+    if (_wantsLiveBackdropBlur) {
+      if (_backdropBlurRuleApplied) return
+      _blurEverSynced = true
+      _backdropBlurRuleApplied = true
+      _runBackdropBlurSync(true)
+    } else if (_blurEverSynced) {
+      _blurEverSynced = false
+      _backdropBlurRuleApplied = false
+      _runBackdropBlurSync(false)
+    }
+  }
+
+  function releaseBackdropBlur() {
+    if (!_blurEverSynced) return
+    _blurEverSynced = false
+    _backdropBlurRuleApplied = false
+    _runBackdropBlurSync(false)
   }
 
   readonly property string _shortcutLockPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dicey-bar-notif-shortcuts.lock"
@@ -2436,13 +2520,17 @@ Item {
     function onRawEvent(event) {
       if (event && event.name === "configreloaded") {
         root._backdropBlurRuleApplied = false
+        root._blurEverSynced = false
         root.syncBackdropBlurRule()
         root.syncNotificationShortcuts()
       }
     }
   }
 
-  Component.onDestruction: releaseNotificationShortcuts()
+  Component.onDestruction: {
+    releaseNotificationShortcuts()
+    releaseBackdropBlur()
+  }
 
   // Collision-free Hyprland GlobalShortcut for 4-finger swipe UP or SUPER+N.
   // qmllint disable unresolved-type required
@@ -3071,7 +3159,7 @@ Item {
     readonly property real dragPocketGap: dragTrayActive ? Style.space(4) : 0
     readonly property bool showNotifBadge: root.islandEnabled
       && (root.islandInboxCount > 0 || root.islandDnd)
-    readonly property real notifBadgeReserve: showNotifBadge ? (centerNotifBadge.width + Style.space(6)) : 0
+    readonly property real notifBadgeReserve: showNotifBadge ? (centerNotifBadge.width + Style.space(2)) : 0
     readonly property real restingWidth: centerBeforeModules.width + centerAnchorModules.width + centerAfterModules.width + notifBadgeReserve
     // At rest the island hugs `center`. Once hovered or during a widget drag on
     // THIS monitor, reveal `centerBegin` and `centerEnd` on their own sides
@@ -3242,69 +3330,99 @@ Item {
       HoverHandler { id: centerAfterHover }
     }
 
-    // Inline notification count chip paired with the Meniscus highlight bar.
-    // Stays strictly inside the bar's height so it never overlaps window tabs.
-    Rectangle {
+    // Refined, borderless inline notification count integrated beside the clock
+    // with a hairline separator (no heavy boxy chip border).
+    Item {
       id: centerNotifBadge
       visible: islandCenterRoot.showNotifBadge
       anchors.left: centerAfterModules.right
-      anchors.leftMargin: Style.space(6)
+      anchors.leftMargin: Style.space(2)
       anchors.verticalCenter: parent.verticalCenter
       height: Math.max(Style.space(18), centerNotifBadgeRow.implicitHeight + Style.space(4))
-      width: visible ? Math.max(height, centerNotifBadgeRow.implicitWidth + Style.space(10)) : 0
-      radius: Style.space(5)
+      width: visible ? (notifHairline.width + Style.space(12) + centerNotifBadgeRow.implicitWidth + Style.space(8)) : 0
       readonly property bool urgent: root.islandHasCriticalUnseen && !root.islandDnd
       readonly property bool unseen: root.islandUnseenCount > 0 && !root.islandDnd
       readonly property color tone: urgent ? Commons.Color.urgent : Commons.Color.accent
-      color: urgent
-        ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.22)
-        : (unseen
-            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
-            : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.08))
-      border.width: 1
-      border.color: urgent
-        ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.48)
-        : (unseen
-            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.36)
-            : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.16))
 
-      Row {
-        id: centerNotifBadgeRow
-        anchors.centerIn: parent
-        spacing: Style.space(4)
+      Rectangle {
+        id: notifHairline
+        anchors.left: parent.left
+        anchors.leftMargin: Style.space(5)
+        anchors.verticalCenter: parent.verticalCenter
+        width: 1
+        height: Style.space(11)
+        radius: 0.5
+        color: Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.20)
+      }
 
-        Rectangle {
-          visible: centerNotifBadge.unseen || centerNotifBadge.urgent
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(5)
-          height: width
-          radius: width / 2
-          color: centerNotifBadge.tone
+      Rectangle {
+        id: centerNotifPill
+        anchors.left: notifHairline.right
+        anchors.leftMargin: Style.space(4)
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        height: parent.height
+        radius: Style.space(4)
+        color: notifBadgeHover.containsMouse
+          ? Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.10)
+          : "transparent"
+
+        Behavior on color {
+          ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
         }
 
-        Text {
-          visible: root.islandDnd
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: "\u{f009b}"
-          color: Commons.Color.accent
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-        }
+        Row {
+          id: centerNotifBadgeRow
+          anchors.centerIn: parent
+          spacing: Style.space(4)
 
-        Text {
-          visible: root.islandInboxCount > 0
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: String(root.islandInboxCount)
-          color: centerNotifBadge.urgent
-            ? Commons.Color.urgent
-            : (centerNotifBadge.unseen
-                ? Commons.Color.accent
-                : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.72))
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: centerNotifBadge.unseen || centerNotifBadge.urgent
+          Item {
+            visible: centerNotifBadge.unseen || centerNotifBadge.urgent
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(8)
+            height: Style.space(8)
+
+            Rectangle {
+              anchors.centerIn: parent
+              width: Style.space(8)
+              height: width
+              radius: width / 2
+              color: Qt.rgba(centerNotifBadge.tone.r, centerNotifBadge.tone.g, centerNotifBadge.tone.b, 0.24)
+            }
+
+            Rectangle {
+              anchors.centerIn: parent
+              width: Style.space(4)
+              height: width
+              radius: width / 2
+              color: centerNotifBadge.tone
+            }
+          }
+
+          Text {
+            visible: root.islandDnd
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "\u{f009b}"
+            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.85)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: root.islandInboxCount > 0
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: String(root.islandInboxCount)
+            color: centerNotifBadge.urgent
+              ? Commons.Color.urgent
+              : (centerNotifBadge.unseen
+                  ? Commons.Color.accent
+                  : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.64))
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: centerNotifBadge.unseen || centerNotifBadge.urgent
+          }
         }
       }
 

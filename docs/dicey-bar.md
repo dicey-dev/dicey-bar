@@ -91,24 +91,28 @@ usable.
     4-finger cardinal swipe in Omarchy's defaults; never overwrites a user
     gesture and removed cleanly on unload). Set `"notificationShortcuts": false`
     under `bar` in `shell.json` to opt out of runtime shortcut registration.
-  - **Click:** click the inline count chip beside the clock.
-  - **Animations & layout:** opening morphs the center island while cards pour
-    out in staggered waterfall order; all cards (including card #0, collapsed
-    group stacks, and unfolded group items) are equi-width (`680 px` at default
-    scale) inside one unified scrollable list so the top card scrolls naturally
-    with the stream. Closing runs a reversed waterfall cascade (furthest cards
-    first) before morphing back into the clock island.
+  - **Click:** click the inline count beside the clock.
+  - **Animations & layout:** opening smoothly morphs the center island while
+    cards pour out in staggered waterfall order; every card (including card #0,
+    collapsed group stacks, and unfolded group items) shares uniform thickness
+    and equal width (`680 px` at default scale) inside one keyed scrollable list
+    so the top card scrolls naturally and dismissing a card glides remaining
+    cards up cleanly. Closing runs a reversed waterfall cascade (furthest cards
+    first) before morphing card #0 back into the clock island.
 - **Groupable cards.** Two or more notifications from the same sender collapse
   into a stacked card (`N ⌄`) and unfold into separate, full-width individual
   cards (`N ⌃` on the group's first card to fold back).
 - **Optional blurred backdrop:** click **Blur** in the waterfall Control Dock
   (or press `b` while open, or set `"notificationBackdropBlur": true` in
-  `shell.json`'s `bar` section) to persist and toggle a soft dimmed blur behind
-  the open waterfall panel (passive toasts stay unblurred).
+  `shell.json`'s `bar` section) to persist and toggle a 3-pass frosted glass
+  blur behind the open waterfall panel (passive toasts stay unblurred, and
+  Hyprland's original blur settings are restored as soon as the panel closes).
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
-  Bar's built-in server, right/middle click or the hover `×` dismisses it, and
-  **Clear all** clears the inbox with a two-step safeguard.
+  Bar's built-in server, hover any card or collapsed group and two-finger swipe
+  left or right on a touchpad to slide it away in that direction, or right/middle
+  click or use the hover `×` to dismiss it; **Clear all** clears the inbox with
+  a two-step safeguard.
 - **Disable the island:** set `"notificationIsland": false` in the `bar`
   section of `~/.config/omarchy/shell.json`.
 
