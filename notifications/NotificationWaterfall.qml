@@ -45,6 +45,10 @@ Item {
 
   readonly property real headerBarHeight: Style.space(30)
   readonly property real headerGap: Style.space(8)
+  readonly property real stickyClipTop: (stickyGroupId !== ""
+      && !!(controller && controller.panelMounted))
+    ? Math.max(0, headerBarHeight + stickyOffsetY)
+    : 0
   readonly property real dockHeight: Style.space(40)
   readonly property real dockTopGap: Style.space(14)
   readonly property real dockBottomPad: Style.space(20)
@@ -381,62 +385,72 @@ Item {
     enabled: !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
   }
 
-  ListView {
-    id: waterfallFlick
-    objectName: "waterfallFlick"
-    readonly property var entryMap: waterfallRoot.entryMap
-    anchors.top: parent.top
-    anchors.bottom: parent.bottom
-    anchors.left: parent.left
-    anchors.right: parent.right
-    anchors.leftMargin: -waterfallRoot.swipeMargin
-    anchors.rightMargin: -waterfallRoot.swipeMargin
-    spacing: 0
-    model: entryModel
-    boundsBehavior: Flickable.StopAtBounds
-    interactive: waterfallRoot.scrollable && !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
+  // Clips scrolling cards cleanly at the bottom edge of the transparent sticky
+  // header (without shifting ListView geometry or contentY) so the blurred
+  // wallpaper shines right through the header with no dark backing strip.
+  Item {
+    id: waterfallClipBox
+    x: -waterfallRoot.swipeMargin
+    width: parent.width + waterfallRoot.swipeMargin * 2
+    y: waterfallRoot.stickyClipTop
+    height: Math.max(0, parent.height - waterfallRoot.stickyClipTop)
     clip: true
-    cacheBuffer: Style.space(2000)
 
-    onContentYChanged: waterfallRoot.updateStickyHeader()
-    onContentHeightChanged: Qt.callLater(waterfallRoot.updateStickyHeader)
-    onHeightChanged: Qt.callLater(waterfallRoot.updateStickyHeader)
+    ListView {
+      id: waterfallFlick
+      objectName: "waterfallFlick"
+      readonly property var entryMap: waterfallRoot.entryMap
+      x: 0
+      width: parent.width
+      y: -waterfallRoot.stickyClipTop
+      height: waterfallRoot.height
+      spacing: 0
+      model: entryModel
+      boundsBehavior: Flickable.StopAtBounds
+      interactive: waterfallRoot.scrollable && !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
+      clip: false
+      cacheBuffer: Style.space(2000)
 
-    header: waterfallRoot.bottomBar ? scrollableDockComponent : null
-    footer: waterfallRoot.bottomBar ? null : scrollableDockComponent
+      onContentYChanged: waterfallRoot.updateStickyHeader()
+      onContentHeightChanged: Qt.callLater(waterfallRoot.updateStickyHeader)
+      onHeightChanged: Qt.callLater(waterfallRoot.updateStickyHeader)
 
-    WheelScroll {
-      flickable: waterfallFlick
-      stepHeight: Style.space(56)
-    }
+      header: waterfallRoot.bottomBar ? scrollableDockComponent : null
+      footer: waterfallRoot.bottomBar ? null : scrollableDockComponent
 
-    delegate: NotificationDelegate {
-      bar: waterfallRoot.bar
-      controller: waterfallRoot.controller
-      listView: waterfallFlick
-      expandedWidth: waterfallRoot.expandedWidth
-      swipeMargin: waterfallRoot.swipeMargin
-      minCardHeight: waterfallRoot.minCardHeight
-      cardRadius: waterfallRoot.cardRadius
-      cardPadX: waterfallRoot.cardPadX
-      cardPadY: waterfallRoot.cardPadY
-      compactLayout: waterfallRoot.compactLayout
-      groupPeekRoom: waterfallRoot.groupPeekRoom
-      anchorStartWidth: waterfallRoot.anchorStartWidth
-      anchorStartHeight: waterfallRoot.anchorStartHeight
-      anchorStartRadius: waterfallRoot.anchorStartRadius
-      blurActive: waterfallRoot.blurActive
-      nowSeconds: waterfallRoot.nowSeconds
-      bottomBar: waterfallRoot.bottomBar
-      stickyGroupId: waterfallRoot.stickyGroupId
-      onDelegateCreated: waterfallRoot.delegateCreateCount += 1
-      onDelegateDestroyed: function(ref) {
-        if (waterfallRoot.activeSwipeDelegate === ref)
-          waterfallRoot.activeSwipeDelegate = null
+      WheelScroll {
+        flickable: waterfallFlick
+        stepHeight: Style.space(56)
       }
-      onSwipeCommitted: function(keys) {
-        if (!waterfallRoot.controller) return
-        waterfallRoot.controller.commitDismissedKeys(keys)
+
+      delegate: NotificationDelegate {
+        bar: waterfallRoot.bar
+        controller: waterfallRoot.controller
+        listView: waterfallFlick
+        expandedWidth: waterfallRoot.expandedWidth
+        swipeMargin: waterfallRoot.swipeMargin
+        minCardHeight: waterfallRoot.minCardHeight
+        cardRadius: waterfallRoot.cardRadius
+        cardPadX: waterfallRoot.cardPadX
+        cardPadY: waterfallRoot.cardPadY
+        compactLayout: waterfallRoot.compactLayout
+        groupPeekRoom: waterfallRoot.groupPeekRoom
+        anchorStartWidth: waterfallRoot.anchorStartWidth
+        anchorStartHeight: waterfallRoot.anchorStartHeight
+        anchorStartRadius: waterfallRoot.anchorStartRadius
+        blurActive: waterfallRoot.blurActive
+        nowSeconds: waterfallRoot.nowSeconds
+        bottomBar: waterfallRoot.bottomBar
+        stickyGroupId: waterfallRoot.stickyGroupId
+        onDelegateCreated: waterfallRoot.delegateCreateCount += 1
+        onDelegateDestroyed: function(ref) {
+          if (waterfallRoot.activeSwipeDelegate === ref)
+            waterfallRoot.activeSwipeDelegate = null
+        }
+        onSwipeCommitted: function(keys) {
+          if (!waterfallRoot.controller) return
+          waterfallRoot.controller.commitDismissedKeys(keys)
+        }
       }
     }
   }
@@ -487,7 +501,7 @@ Item {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.top: parent.top
-    height: waterfallRoot.headerBarHeight + Style.space(14)
+    height: waterfallRoot.headerBarHeight
     z: 40
     clip: true
     visible: waterfallRoot.stickyGroupId !== ""

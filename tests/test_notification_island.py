@@ -817,11 +817,11 @@ Item {
             verify(footerDock !== null)
 
             // Scrollbar floats cleanly outside the card column on long lists,
-            // expanded groups render continuous left rails, AND scrolling down into
-            // an expanded group pins a VS Code-style sticky header at top that collapses
-            // the group cleanly when clicked!
+            // no left group accent rails are drawn, AND scrolling down into an
+            // expanded group pins a transparent sticky header at top (clipping
+            // cards below it cleanly) that collapses the group when clicked!
             var many = []
-            for (var mi = 0; mi < 16; mi++) {
+            for (var mi = 0; mi < 22; mi++) {
                 many.push(item("m" + mi, mi < 10 ? "T3 Code" : (mi < 14 ? "Zen" : "App" + mi),
                                "Title " + mi, "Message body " + mi, 1,
                                mi < 10 ? { groupKey: "t3" } : (mi < 14 ? { groupKey: "zen" } : {})))
@@ -835,21 +835,18 @@ Item {
             var sb = findChildByProp(wfHit, "objectName", "waterfallScrollbar")
             verify(sb !== null && sb.visible)
             verify(sb.x >= wfHit.width)
-            var rails = findAllByProp(wfFlick, "objectName", "expandedGroupRail", [])
-            var visibleRails = 0
-            for (var ri = 0; ri < rails.length; ri++) {
-                if (rails[ri].visible) visibleRails++
-            }
-            verify(visibleRails >= 10)
+            compare(findAllByProp(wfFlick, "objectName", "expandedGroupRail", []).length, 0)
 
             // At top of list (contentY == 0), sticky header is NOT active (inline header shows).
             compare(wfHit.stickyGroupId, "")
-            // Scroll partway down into the 10-item T3 Code group: sticky header pins!
+            compare(wfHit.stickyClipTop, 0)
+            // Scroll partway down into the 10-item T3 Code group: sticky header pins and clips list below it!
             wfFlick.contentY = 260
             wait(20)
             compare(wfHit.stickyGroupId, "t3")
             compare(wfHit.stickyGroupCount, 10)
             compare(Math.round(wfHit.stickyOffsetY), 0)
+            compare(Math.round(wfHit.stickyClipTop), Math.round(wfHit.headerBarHeight))
             var stickyHdr = findChildByProp(wfHit, "objectName", "stickyGroupHeader")
             verify(stickyHdr !== null && stickyHdr.visible)
             // Swiping horizontally on the pinned sticky header must NOT dismiss any card.
@@ -1147,8 +1144,15 @@ Item {
                 compare(Math.round(bigDels[bi + 1].y), Math.round(bigDels[bi].y + bigDels[bi].height))
                 compare(Math.round(bigDels[bi]._glideOffsetY), 0)
             }
+            // S1 (sol-loop): silent DND arrival while panel is open marks seen; while hidden stays unseen.
+            var silentOpen = item("sil1", "Signal", "Silent open", "Seen right away", 1)
+            ctrl.receiveSilentNotification(silentOpen)
+            verify(!!mockInbox.seenKeys["sil1"])
             ctrl.requestClose("escape")
             wait(420)
+            var silentClosed = item("sil2", "Signal", "Silent closed", "Stays unseen", 1)
+            ctrl.receiveSilentNotification(silentClosed)
+            verify(!mockInbox.seenKeys["sil2"])
             Style.reduceMotion = true
         }
     }
@@ -1206,6 +1210,8 @@ Item {
         self.assertIn("hostNotificationsDisabled", service)
         self.assertIn("applyingShellConfig", service)
         self.assertIn("bar.notificationService", DND.read_text())
+        self.assertIn("onSilentArrived:", BAR.read_text())
+        self.assertIn("notificationController.receiveSilentNotification", BAR.read_text())
 
     def test_runtime_shortcuts_flock_serializes_unload_during_registration(self):
         platform_src = PLATFORM.read_text()

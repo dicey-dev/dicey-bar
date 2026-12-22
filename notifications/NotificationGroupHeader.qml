@@ -5,10 +5,9 @@ import qs.Commons as Commons
 import "../NotificationIslandModel.js" as IslandModel
 
 // Clean, borderless typographic header for an expanded notification group.
-// Inline state is completely pill-free (just app icon, name, quiet count, and
-// a minimal collapse chevron); pinned sticky state adds a sleek flat frosted
-// veil with a subtle bottom hairline (VS Code sticky-scroll style) so cards
-// scrolling underneath stay cleanly masked without heavy pill chrome.
+// Identical transparent appearance whether inline or pinned sticky at the top
+// of the viewport (NotificationWaterfall clips scrolling cards cleanly at the
+// header's bottom edge so the blurred backdrop shines through unchanged).
 Item {
   id: headerRoot
   objectName: pinned ? "stickyGroupHeader" : "inlineGroupHeader"
@@ -37,39 +36,6 @@ Item {
   }
 
   implicitHeight: Style.space(30)
-
-  // Flat, pill-free backing strictly when pinned at top of viewport during scroll.
-  Rectangle {
-    id: stickyVeil
-    visible: headerRoot.pinned
-    anchors.fill: parent
-    color: Qt.rgba(headerRoot.bar.background.r, headerRoot.bar.background.g, headerRoot.bar.background.b, 0.94)
-
-    // Subtle hairline separator along the bottom edge of the pinned strip.
-    Rectangle {
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.bottom: parent.bottom
-      height: 1
-      color: Qt.rgba(headerRoot.bar.foreground.r, headerRoot.bar.foreground.g, headerRoot.bar.foreground.b, 0.10)
-    }
-  }
-
-  // Soft downward gradient feather strictly beneath the pinned strip.
-  Rectangle {
-    visible: headerRoot.pinned
-    anchors.left: parent.left
-    anchors.right: parent.right
-    anchors.top: parent.bottom
-    height: Style.space(12)
-    gradient: Gradient {
-      GradientStop {
-        position: 0.0
-        color: Qt.rgba(headerRoot.bar.background.r, headerRoot.bar.background.g, headerRoot.bar.background.b, 0.30)
-      }
-      GradientStop { position: 1.0; color: "transparent" }
-    }
-  }
 
   HoverHandler {
     id: headerHover
