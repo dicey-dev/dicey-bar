@@ -396,42 +396,6 @@ Item {
     }
   }
 
-  // Continuous vertical accent rail in the left gutter linking all cards of an
-  // expanded group into one clear visual chapter, terminating cleanly before
-  // the wider inter-group gap. Inner rounded rect extends past non-cap ends
-  // inside a clipped container so adjacent delegates join seamlessly with zero
-  // semi-transparent overlap knots.
-  Item {
-    id: expandedGroupRail
-    objectName: "expandedGroupRail"
-    readonly property bool useGutter: cardDelegate.swipeMargin >= Style.space(14)
-    readonly property real railTop: cardDelegate.isGroupTopVisual ? Style.space(8) : 0
-    readonly property real railBottom: cardDelegate.isGroupBottomVisual
-      ? (cardDelegate.inlineHeaderRoom + cardDelegate.surfaceSlotHeight - Style.space(10))
-      : cardDelegate.height
-
-    visible: cardDelegate.groupExpanded && cardDelegate.trackP > 0.25 && railBottom > railTop
-    opacity: IslandModel.easeOutCubic(IslandModel.segment(cardDelegate.trackP, 0.30, 0.92)) * cardDelegate._unfoldP
-    x: useGutter
-      ? (cardMotionLayer.x - Style.space(10))
-      : (cardMotionLayer.x + Style.space(3))
-    y: railTop
-    width: Style.space(3)
-    height: Math.max(0, railBottom - railTop)
-    clip: true
-    z: useGutter ? 0 : 5
-
-    Rectangle {
-      width: parent.width
-      y: cardDelegate.isGroupTopVisual ? 0 : -width
-      height: parent.height
-        + (cardDelegate.isGroupTopVisual ? 0 : width)
-        + (cardDelegate.isGroupBottomVisual ? 0 : width)
-      radius: width / 2
-      color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.56)
-    }
-  }
-
   // Subtle behind-card dismissal reveal strip visible only while swiping.
   Rectangle {
     id: swipeRevealStrip

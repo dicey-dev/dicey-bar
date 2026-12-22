@@ -2343,6 +2343,7 @@ Item {
     id: notificationInbox
     bar: root
     onFreshArrived: function(items) { notificationController.receiveNotifications(items) }
+    onSilentArrived: function(entry) { notificationController.receiveSilentNotification(entry) }
     onParked: function(key) { notificationController.onRowParked(key) }
     onRowClosed: function(key) { notificationController.onRowClosed(key) }
     onSnapshotReconciled: function(liveRows) { notificationController.onSnapshotReconciled(liveRows) }

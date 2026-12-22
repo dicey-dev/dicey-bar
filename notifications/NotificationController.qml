@@ -234,6 +234,10 @@ Item {
     }
   }
 
+  function receiveSilentNotification(entry) {
+    if (panelActive && inbox && entry) inbox.markSeen([entry])
+  }
+
   function onRowClosed(key) {
     if (!key) return
     if (toastMode && !closing) {
