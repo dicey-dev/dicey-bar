@@ -777,15 +777,16 @@ Item {
             compare(ctrl.entryCount, 3)
             compare(island.delegateCreateCount, beforeRemoveCreates)
 
-            // Generous swipe give: a moderate accidental wiggle (~140px raw) must NOT dismiss!
-            mouseWheel(wfHit, wfHit.width / 2, 40, 320, 0)
+            // Balanced swipe sweet spot (~202px raw): a casual wiggle (~135px raw)
+            // must NOT dismiss, while a comfortable ~216px flick commits cleanly!
+            mouseWheel(wfHit, wfHit.width / 2, 40, 300, 0)
             wait(20)
             compare(ctrl.entryCount, 3)
             wait(300)
             compare(ctrl.entryCount, 3)
 
-            // Deliberate trailing-edge incremental swipe right past generous threshold dismisses v0.
-            for (var sw = 0; sw < 8; sw++)
+            // Trailing-edge incremental swipe right (4 * 120 angleDelta = 216px raw) dismisses v0.
+            for (var sw = 0; sw < 4; sw++)
                 mouseWheel(wfHit, 12, 40, 120, 0)
             wait(20)
             compare(ctrl.entryCount, 2)
@@ -801,8 +802,8 @@ Item {
             var b1 = { phase: Qt.ScrollBegin, x: 20, y: 40, pixelDelta: Qt.point(0, 0), angleDelta: Qt.point(0, 0), accepted: false }
             wfHit.handleWaterfallWheel(b1)
             verify(!b1.accepted)
-            var u1 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-200, 0), angleDelta: Qt.point(0, 0), accepted: false }
-            var u2 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-200, 0), angleDelta: Qt.point(0, 0), accepted: false }
+            var u1 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-115, 0), angleDelta: Qt.point(0, 0), accepted: false }
+            var u2 = { phase: Qt.ScrollUpdate, x: 20, y: 40, pixelDelta: Qt.point(-115, 0), angleDelta: Qt.point(0, 0), accepted: false }
             wfHit.handleWaterfallWheel(u1)
             wfHit.handleWaterfallWheel(u2)
             verify(u1.accepted && u2.accepted)
@@ -1144,6 +1145,43 @@ Item {
                 compare(Math.round(bigDels[bi + 1].y), Math.round(bigDels[bi].y + bigDels[bi].height))
                 compare(Math.round(bigDels[bi]._glideOffsetY), 0)
             }
+            // Right-click dismissal plays the slide-out animation to the right
+            // (instead of popping out instantaneously) for both single cards and groups.
+            var rcRows = [
+                item("rc0", "Signal", "Right click single", "Slides right cleanly", 1),
+                item("rc1", "Slack", "Group A", "First in group", 1, { groupKey: "rcgrp" }),
+                item("rc2", "Slack", "Group B", "Second in group", 1, { groupKey: "rcgrp" })
+            ]
+            mockInbox.rows = rcRows
+            ctrl.openPanel("shortcut", null, 0, 0, 0)
+            wait(460)
+            var rcDels = findAllByProp(stFlick, "objectName", "waterfallCardDelegate", [])
+            rcDels.sort(function(a, b) { return a.index - b.index })
+            compare(rcDels.length, 2)
+            var rcSurf0 = findChildByProp(rcDels[0], "objectName", "waterfallCardSurface")
+            verify(rcSurf0 !== null)
+            mouseClick(rcSurf0, rcSurf0.width / 2, rcSurf0.height / 2, Qt.RightButton)
+            wait(40)
+            // Mid-flight: delegate is animating smoothly out to the right, not dropped yet!
+            verify(rcDels[0].swipeDismissing)
+            compare(rcDels[0].swipeDir, 1)
+            verify(rcDels[0].swipeX > 20)
+            compare(mockInbox.rows.length, 3)
+            wait(260)
+            compare(mockInbox.rows.length, 2)
+            compare(ctrl.entryCount, 1)
+            // Right-clicking the collapsed group also animates out to the right and dismisses all members.
+            var rcGrpSurf = findChildByProp(rcDels[1], "objectName", "waterfallCardSurface")
+            verify(rcGrpSurf !== null)
+            mouseClick(rcGrpSurf, rcGrpSurf.width / 2, rcGrpSurf.height / 2, Qt.RightButton)
+            wait(40)
+            verify(rcDels[1].swipeDismissing)
+            compare(rcDels[1].swipeDir, 1)
+            verify(rcDels[1].swipeX > 20)
+            wait(260)
+            compare(mockInbox.rows.length, 0)
+            verify(ctrl.emptyPanel)
+
             // S1 (sol-loop): silent DND arrival while panel is open marks seen; while hidden stays unseen.
             var silentOpen = item("sil1", "Signal", "Silent open", "Seen right away", 1)
             ctrl.receiveSilentNotification(silentOpen)

@@ -164,29 +164,29 @@ Item {
     }
   }
 
-  // Two-finger horizontal swipe-to-dismiss state with generous travel and
-  // progressive resistance so light touchpad wiggles never trigger accidental
-  // dismissal while deliberate swipes feel weighty and smooth.
+  // Two-finger horizontal swipe-to-dismiss state tuned to a comfortable sweet
+  // spot (~200px raw touchpad travel): casual wiggles spring back cleanly while
+  // a single natural two-finger flick slides the card away smoothly.
   property real swipeX: 0
   property bool swipeDragging: false
   property bool swipeDismissing: false
   property int swipeDir: 0
   property var _pendingDismissKeys: []
-  readonly property real swipeThreshold: Math.min(Style.space(220), expandedWidth * 0.34)
+  readonly property real swipeThreshold: Math.min(Style.space(165), expandedWidth * 0.26)
   readonly property bool swipeArmed: Math.abs(swipeX) >= swipeThreshold
   readonly property real swipeFade: swipeDismissing
     ? Math.max(0, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth + Style.space(48)))
-    : Math.max(0.35, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth * 0.92))
+    : Math.max(0.35, 1 - Math.abs(swipeX) / Math.max(1, expandedWidth * 0.85))
 
   function applySwipeDelta(dx) {
     if (swipeDismissing || !controller || !controller.panelActive) return false
     swipeReleaseAnim.stop()
     swipeDragging = true
     let maxSlide = expandedWidth + Style.space(64)
-    // Progressive give: calm controllable follow up to 55% of threshold, then
-    // noticeable elastic resistance before commit so pulling back feels natural.
+    // Balanced give: responsive follow up to 60% of threshold, then gentle
+    // elastic resistance near the commit point so pulling back feels natural.
     let progress = Math.abs(swipeX) / Math.max(1, swipeThreshold)
-    let damping = progress > 0.55 ? 0.55 : 0.78
+    let damping = progress > 0.60 ? 0.72 : 0.90
     let effectiveDx = dx * damping
     swipeX = Math.max(-maxSlide, Math.min(maxSlide, swipeX + effectiveDx))
     if (Math.abs(swipeX) >= swipeThreshold) {
@@ -214,9 +214,6 @@ Item {
 
   function commitSwipeDismiss(dir) {
     if (swipeDismissing) return
-    swipeDragging = false
-    swipeDir = dir >= 0 ? 1 : -1
-    swipeDismissing = true
     // Capture exact notification keys at commit time so async animations can
     // never dismiss a replacement row.
     let keys = []
@@ -227,6 +224,10 @@ Item {
         keys = [entry.item.key]
       }
     }
+    if (keys.length === 0) return
+    swipeDragging = false
+    swipeDir = dir >= 0 ? 1 : -1
+    swipeDismissing = true
     _pendingDismissKeys = keys
     let targetX = swipeDir * (expandedWidth + Style.space(56))
     let dur = Style.duration(210)
@@ -617,7 +618,7 @@ Item {
           if (mouse.button === Qt.LeftButton)
             cardDelegate.controller.activateEntry(cardDelegate.entry)
           else
-            cardDelegate.controller.dismissEntry(cardDelegate.entry)
+            cardDelegate.commitSwipeDismiss(1)
         }
       }
 
