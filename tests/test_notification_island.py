@@ -395,7 +395,7 @@ def copy_notification_tree(tmp: Path) -> None:
 
     notif_dst = tmp / "notifications"
     notif_dst.mkdir()
-    for name in ("NotificationController.qml", "NotificationWaterfall.qml", "NotificationDelegate.qml", "NotificationDock.qml", "NotificationGroupHeader.qml"):
+    for name in ("NotificationController.qml", "NotificationWaterfall.qml", "NotificationDelegate.qml", "NotificationDock.qml", "NotificationGroupHeader.qml", "scrim-dither.png"):
         shutil.copy2(NOTIF_DIR / name, notif_dst / name)
 
     island_src = (
@@ -900,6 +900,16 @@ Item {
             verify(scrim !== null)
             var stops = scrim.gradient.stops
             verify(stops[0].color.a > stops[stops.length - 1].color.a)
+            // A tinted shade bands in 8-bit premultiplied alpha; only pure black/white stays smooth.
+            var dither = findChildByProp(backdrop, "objectName", "notificationScrimDither")
+            compare(dither.status, Image.Ready)
+            var themeBackground = mockBar.background
+            for (var theme of [["#1a1b26", "#000000"], ["#eff1f5", "#ffffff"]]) {
+                mockBar.background = theme[0]
+                for (var stop of stops) verify(Qt.colorEqual(Qt.rgba(stop.color.r, stop.color.g, stop.color.b, 1), theme[1]))
+                compare(dither.visible, theme[1] === "#000000")
+            }
+            mockBar.background = themeBackground
             compare(scrim.rotation, 0)
             mockBar.position = "bottom"
             compare(scrim.rotation, 180)

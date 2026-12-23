@@ -113,8 +113,8 @@ usable.
   as the group's final card leaves), while `Esc` always closes the entire
   notification panel in one reverse cascade.
 - **Top scrim, sharp workspace:** opening the notification center drops a
-  theme-colored shade from the bar edge that thins out across the screen, fading
-  in and out with the waterfall. The workspace behind stays sharp and live, and
+  soft shade (dark on dark themes, white on light ones) from the bar edge that
+  thins out across the screen, fading in and out with the waterfall. The workspace behind stays sharp and live, and
   Hyprland's blur settings are never touched. Cards and the dock use the same
   opaque surface and hairline border as the toast for a new notification.
 - **Act on a notification.** Click a single notification or a card in the
