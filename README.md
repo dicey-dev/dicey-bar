@@ -84,7 +84,7 @@ widget plugins rather than from Dicey Bar itself.
   when a notification arrives, indicating total waiting notifications whenever
   more than one sits in your inbox. At rest, a feathered Meniscus edge highlight
   and borderless inline count show unseen vs. seen volume inside the bar height.
-  Open the full-height frosted-glass waterfall anytime via `SUPER+CTRL+,`,
+  Open the full-height waterfall anytime via `SUPER+CTRL+,`,
   `SUPER+N` (shown in `SUPER+K`), `4-finger swipe up`, two-finger scroll down
   on the clock, clicking the count, or expanding a stacked toast; repeated
   messages from one app group into depth-accurate stacks that unfold under a

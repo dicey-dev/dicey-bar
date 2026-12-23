@@ -7,7 +7,8 @@ import "../NotificationIslandModel.js" as IslandModel
 // Clean, borderless typographic header for an expanded notification group.
 // Identical transparent appearance whether inline or pinned sticky at the top
 // of the viewport (NotificationWaterfall clips scrolling cards cleanly at the
-// header's bottom edge so the blurred backdrop shines through unchanged).
+// header's bottom edge so the scrim shows through unchanged). Text carries a thin
+// background-colored outline because the scrim thins out away from the bar.
 Item {
   id: headerRoot
   objectName: pinned ? "stickyGroupHeader" : "inlineGroupHeader"
@@ -17,7 +18,6 @@ Item {
   property string groupId: ""
   property int groupCount: 0
   property bool pinned: false
-  property bool blurActive: true
   property bool interactive: true
   property real cardRadius: Style.space(12)
   property real padX: Style.space(14)
@@ -81,6 +81,8 @@ Item {
         anchors.centerIn: parent
         visible: !appIcon.visible
         textFormat: Text.PlainText
+        style: Text.Outline
+        styleColor: headerRoot.bar.background
         text: "\u{f009a}"
         color: Qt.rgba(headerRoot.bar.foreground.r, headerRoot.bar.foreground.g, headerRoot.bar.foreground.b, 0.72)
         font.family: headerRoot.bar.fontFamily
@@ -95,6 +97,8 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(implicitWidth, Math.max(0, collapseBtn.x - x - countText.implicitWidth - Style.space(14)))
       textFormat: Text.PlainText
+      style: Text.Outline
+      styleColor: headerRoot.bar.background
       text: headerRoot.appTitle
       color: headerHover.hovered
         ? headerRoot.bar.foreground
@@ -113,6 +117,8 @@ Item {
       anchors.leftMargin: Style.space(7)
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
+      style: Text.Outline
+      styleColor: headerRoot.bar.background
       text: "\u00b7 " + headerRoot.groupCount
       color: Qt.rgba(headerRoot.bar.foreground.r, headerRoot.bar.foreground.g, headerRoot.bar.foreground.b, 0.48)
       font.family: headerRoot.bar.fontFamily
@@ -139,6 +145,8 @@ Item {
       Text {
         anchors.centerIn: parent
         textFormat: Text.PlainText
+        style: Text.Outline
+        styleColor: headerRoot.bar.background
         text: "\u{f0143}"
         color: headerHover.hovered
           ? Commons.Color.accent

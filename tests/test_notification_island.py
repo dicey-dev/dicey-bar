@@ -524,11 +524,6 @@ Item {
         function toggleDnd() { doNotDisturb = !doNotDisturb }
     }
 
-    QtObject {
-        id: mockPlatform
-        property bool blurReady: false
-    }
-
     Notifications.NotificationController {
         id: ctrl
         bar: mockBar
@@ -539,7 +534,6 @@ Item {
         id: backdrop
         bar: mockBar
         controller: ctrl
-        platform: mockPlatform
         screenName: "DP-1"
     }
 
@@ -547,7 +541,6 @@ Item {
         id: island
         bar: mockBar
         controller: ctrl
-        platform: mockPlatform
         anchorItem: anchorPill
         screenName: "DP-1"
         screenHeight: 900
@@ -557,7 +550,6 @@ Item {
         id: otherScreenIsland
         bar: mockBar
         controller: ctrl
-        platform: mockPlatform
         anchorItem: anchorPill
         screenName: "HDMI-A-1"
         screenHeight: 900
@@ -754,6 +746,15 @@ Item {
             verify(wfFlick !== null && wfHit !== null)
 
             var surfaces = findAllByProp(wfFlick, "objectName", "waterfallCardSurface", [])
+            // Panel cards and dock share the new-notification toast's opaque surface.
+            var toast = findChildByProp(island, "objectName", "toastPill")
+            var panelDock = findChildByProp(wfFlick, "objectName", "notificationDock")
+            verify(toast !== null && panelDock !== null && surfaces.length > 0)
+            compare(toast.color.a, 1.0)
+            compare(String(surfaces[0].color), String(toast.color))
+            compare(String(surfaces[0].border.color), String(toast.border.color))
+            compare(String(panelDock.color), String(toast.color))
+            compare(String(panelDock.border.color), String(toast.border.color))
             compare(surfaces.length, 4)
             var minH = 99999
             var maxH = 0
@@ -892,11 +893,17 @@ Item {
             mouseClick(dockDnd, dockDnd.width / 2, dockDnd.height / 2, Qt.LeftButton)
             verify(mockInbox.doNotDisturb)
 
-            // Native backdrop blur is always enabled (activates as soon as platform.blurReady is true).
-            verify(backdrop.bgEffect.blurRegion === null) // blurReady is still false
-            mockPlatform.blurReady = true
-            verify(backdrop.bgEffect.blurRegion !== null)
+            // Top scrim: no compositor blur, darkest at the bar edge, flips with a bottom bar.
+            verify(backdrop.bgEffect.blurRegion === null)
             compare(backdrop.hyprWindow.opacity, 1.0)
+            var scrim = findChildByProp(backdrop, "objectName", "notificationScrim")
+            verify(scrim !== null)
+            var stops = scrim.gradient.stops
+            verify(stops[0].color.a > stops[stops.length - 1].color.a)
+            compare(scrim.rotation, 0)
+            mockBar.position = "bottom"
+            compare(scrim.rotation, 180)
+            mockBar.position = "top"
 
             mouseClick(dockClose, dockClose.width / 2, dockClose.height / 2, Qt.LeftButton)
             wait(20)
@@ -1213,7 +1220,7 @@ Item {
             for block in blocks:
                 self.assertIn("textFormat: Text.PlainText", block, path.name)
 
-    def test_platform_layers_daemon_and_native_blur_invariants(self):
+    def test_platform_layers_and_daemon_invariants(self):
         daemon = DAEMON.read_text()
         service = SERVICE.read_text()
         backdrop = BACKDROP.read_text()
@@ -1223,18 +1230,17 @@ Item {
         self.assertIn("NotificationServer", daemon)
         self.assertIn("function keyboard(): string", daemon)
         self.assertIn("function toggle(): string", daemon)
-        # Native Wayland blur region + HyprlandWindow.opacity on Top, island strictly Overlay.
+        # HyprlandWindow.opacity scrim on Top, island strictly Overlay.
         self.assertIn("dicey-bar-notification-backdrop", backdrop)
         self.assertIn("WlrLayershell.layer: WlrLayer.Top", backdrop)
-        self.assertIn("BackgroundEffect.blurRegion:", backdrop)
+        self.assertNotIn("BackgroundEffect", backdrop)
         self.assertIn("HyprlandWindow.opacity:", backdrop)
         self.assertIn("WlrLayershell.layer: WlrLayer.Overlay", island_src)
         # Eager static no_anim layer rules for both namespaces.
         self.assertIn("dicey-bar-island|dicey-bar-notification-backdrop", platform)
         self.assertIn("no_anim = true", platform)
-        # S2: blurAcquireProc reconciles desired state after stale off/on invalidation.
-        self.assertIn("platform._pendingAcquireGen !== platform._blurAcquireGen", platform)
-        self.assertIn("platform.syncBlurLease()", platform)
+        # The panel never mutates Hyprland's global blur settings.
+        self.assertNotIn("decoration", platform)
         # Shortcut registration invariants.
         self.assertIn("Toggle notification waterfall", platform)
         self.assertIn("releaseNotificationShortcuts", platform)
@@ -1340,106 +1346,6 @@ Item {
             final2 = json.loads(state_file.read_text())
             self.assertTrue(final2["gesture_up"])
             self.assertFalse(final2["bind_super_n"])
-
-    def test_backdrop_blur_flock_saves_elevates_preserves_concurrent_edits_and_restores(self):
-        platform_src = PLATFORM.read_text()
-        start = platform_src.index("readonly property string _blurSyncScript:")
-        end = platform_src.index("function _nextBlurSeq()", start)
-        chunk = platform_src[start:end]
-        parts = re.findall(r'"((?:[^"\\]|\\.)*)"', chunk)
-        sync_script = "".join(bytes(p, "utf-8").decode("unicode_escape") for p in parts)
-
-        with tempfile.TemporaryDirectory() as d:
-            tmp = Path(d)
-            state_file = tmp / "blur_state.json"
-            lock_file = tmp / "blur.lock"
-            seq_file = tmp / "blur.seq"
-            fake_bin = tmp / "bin"
-            fake_bin.mkdir()
-            fake_hyprctl = fake_bin / "hyprctl"
-            fake_hyprctl.write_text(
-                "#!/usr/bin/env python3\n"
-                "import json, os, sys\n"
-                "sf = os.environ['FAKE_BLUR_STATE']\n"
-                "st = json.load(open(sf))\n"
-                "expr = sys.argv[2] if len(sys.argv) > 2 else ''\n"
-                "if '_G._dicey_applied_blur = applied' in expr:\n"
-                "    if not st['saved']:\n"
-                "        st['saved'] = dict(st['blur'])\n"
-                "    s = st['saved']\n"
-                "    applied = {\n"
-                "        'enabled': True,\n"
-                "        'size': max(s['size'], 14),\n"
-                "        'passes': max(s['passes'], 4),\n"
-                "        'contrast': max(s['contrast'], 1.04),\n"
-                "        'brightness': max(s['brightness'], 1.06),\n"
-                "        'vibrancy': max(s['vibrancy'], 0.72),\n"
-                "        'vibrancy_darkness': max(s['vibrancy_darkness'], 0.45),\n"
-                "        'noise': max(s['noise'], 0.008),\n"
-                "        'new_optimizations': True,\n"
-                "        'xray': False,\n"
-                "    }\n"
-                "    st['applied'] = applied\n"
-                "    st['blur'] = dict(applied)\n"
-                "    json.dump(st, open(sf, 'w'))\n"
-                "    print('ok')\n"
-                "elif '_G._dicey_saved_blur = nil' in expr:\n"
-                "    if st['saved']:\n"
-                "        s = st['saved']\n"
-                "        a = st['applied']\n"
-                "        st['saved'] = None\n"
-                "        st['applied'] = None\n"
-                "        for k, v in s.items():\n"
-                "            cur = st['blur'].get(k)\n"
-                "            app = a.get(k) if a is not None else None\n"
-                "            same = (a is None) or (isinstance(cur, (int, float)) and isinstance(app, (int, float)) and not isinstance(cur, bool) and abs(cur - app) < 0.0005) or (cur == app)\n"
-                "            if same:\n"
-                "                st['blur'][k] = v\n"
-                "        json.dump(st, open(sf, 'w'))\n"
-                "    print('ok')\n"
-            )
-            fake_hyprctl.chmod(0o755)
-            env = {
-                **os.environ,
-                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
-                "FAKE_BLUR_STATE": str(state_file),
-            }
-
-            default_blur = {
-                "enabled": False, "size": 8, "passes": 1, "contrast": 0.89,
-                "brightness": 1.0, "vibrancy": 0.17, "vibrancy_darkness": 0.0,
-                "noise": 0.0117, "new_optimizations": True, "xray": False,
-            }
-            # Case 1: Disabled default elevates to Soft Vapor Glass profile and restores cleanly.
-            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
-            r = subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100001", "1"], env=env, capture_output=True, text=True, check=True)
-            self.assertEqual(r.stdout.strip(), "ok")
-            mid = json.loads(state_file.read_text())
-            self.assertTrue(mid["blur"]["enabled"])
-            self.assertEqual(mid["blur"]["passes"], 4)
-            self.assertEqual(mid["blur"]["size"], 14)
-            self.assertEqual(mid["blur"]["brightness"], 1.06)
-            self.assertEqual(mid["blur"]["vibrancy"], 0.72)
-            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "100002", "0"], env=env, check=True)
-            self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
-
-            # Case 2: Concurrent manual edit to `size` while open is preserved on release!
-            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
-            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200001", "1"], env=env, check=True)
-            st = json.loads(state_file.read_text())
-            st["blur"]["size"] = 18  # User manually tweaked blur size while panel was open.
-            state_file.write_text(json.dumps(st))
-            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "200002", "0"], env=env, check=True)
-            after = json.loads(state_file.read_text())["blur"]
-            self.assertEqual(after["size"], 18, "Concurrent user blur size edit was overwritten")
-            self.assertFalse(after["enabled"], "Untouched enabled flag was not restored")
-            self.assertEqual(after["passes"], 1, "Untouched passes flag was not restored")
-
-            # Case 3: Stale enable arriving after newer close is dropped.
-            state_file.write_text(json.dumps({"blur": default_blur, "saved": None, "applied": None}))
-            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300002", "0"], env=env, check=True)
-            subprocess.run(["bash", "-c", sync_script, "sync", str(lock_file), str(seq_file), "300001", "1"], env=env, check=True)
-            self.assertEqual(json.loads(state_file.read_text())["blur"], default_blur)
 
     def test_service_applies_full_config_before_reconciling_and_reconciles_after_cooldown(self):
         service = SERVICE.read_text()
