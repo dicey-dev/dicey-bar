@@ -112,15 +112,11 @@ usable.
   to the top edge while earlier cards clip cleanly beneath it (and pushes away
   as the group's final card leaves), while `Esc` always closes the entire
   notification panel in one reverse cascade.
-- **Native frosted-glass backdrop (Soft Vapor Blur):** opening the notification
-  center always activates a native `BackgroundEffect.blurRegion` +
-  `HyprlandWindow.opacity` bright, vibrant high-radius vapor blur (`size >= 14`,
-  `passes >= 4`, `vibrancy >= 0.72`, `brightness >= 1.06`, airy accent-tinted
-  wash) paired with translucent frosted glass cards, sticky headers, and dock
-  (`56–64%` surface opacity, luminous upper sheen, and top specular hairline)
-  that dissolve smoothly with the waterfall (passive toasts stay unblurred, and
-  Hyprland's original blur settings are restored when the panel closes without
-  overwriting concurrent manual edits).
+- **Top scrim, sharp workspace:** opening the notification center drops a
+  theme-colored shade from the bar edge that thins out across the screen, fading
+  in and out with the waterfall. The workspace behind stays sharp and live, and
+  Hyprland's blur settings are never touched. Cards and the dock use the same
+  opaque surface and hairline border as the toast for a new notification.
 - **Act on a notification.** Click a single notification or a card in the
   expanded waterfall to invoke its default action or focus its app. With Dicey
   Bar's built-in server, hover any card or collapsed group and two-finger swipe

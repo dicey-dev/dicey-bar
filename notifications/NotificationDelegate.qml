@@ -36,7 +36,6 @@ Item {
   required property real anchorStartWidth
   required property real anchorStartHeight
   required property real anchorStartRadius
-  required property bool blurActive
   required property double nowSeconds
   required property bool bottomBar
   property string stickyGroupId: ""
@@ -382,7 +381,6 @@ Item {
     groupId: cardDelegate.groupId
     groupCount: cardDelegate.groupCount
     pinned: false
-    blurActive: cardDelegate.blurActive
     interactive: cardDelegate.stickyGroupId !== cardDelegate.groupId
       && !!(cardDelegate.controller && cardDelegate.controller.panelActive)
     cardRadius: cardDelegate.cardRadius
@@ -456,7 +454,7 @@ Item {
     ]
 
     // Subtle stacked peek edges clipped strictly to the exposed lip outside
-    // cardSurface so translucent glass cards never show inner overlap seams.
+    // cardSurface so a card fading or swiping never shows inner overlap seams.
     // Count matches real stack size: 2 items -> 1 lip (2 cards), 3+ -> 2 lips (3 cards).
     Repeater {
       model: cardDelegate.peekLipCount
@@ -485,11 +483,10 @@ Item {
           x: Math.round((peekClip.width - width) / 2)
           y: (cardSurface.y + (cardDelegate.bottomBar ? -1 : 1) * peekClip.lipStep * peekClip.depth) - peekClip.y
           radius: cardSurface.radius
-          color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                         cardDelegate.blurActive ? 0.46 : 0.96)
+          color: cardSurface.color
           border.width: 1
           border.color: Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                                (cardDelegate.blurActive ? 0.22 : 0.12) - 0.04 * peekClip.depth)
+                                0.14 - 0.03 * peekClip.depth)
         }
       }
     }
@@ -538,57 +535,18 @@ Item {
       radius: cardDelegate.isVisualAnchor
         ? (cardDelegate.anchorStartRadius + (cardDelegate.cardRadius - cardDelegate.anchorStartRadius) * cardDelegate.trackP)
         : cardDelegate.cardRadius
-      color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b,
-                     cardDelegate.blurActive ? 0.56 : 0.96)
-      Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+      // Same opaque surface and hairline as NotificationIsland's toast pill.
+      color: Qt.rgba(cardDelegate.bar.background.r, cardDelegate.bar.background.g, cardDelegate.bar.background.b, 1.0)
       border.width: cardDelegate.kbFocused ? Math.max(2, Style.space(2)) : 1
       border.color: cardDelegate.kbFocused
         ? Commons.Color.accent
         : (cardDelegate.critical
-            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.78)
-            : (cardHover.hovered
-                ? Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                          cardDelegate.blurActive ? 0.36 : 0.24)
-                : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
-                          cardDelegate.blurActive ? 0.25 : 0.14)))
+            ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.72)
+            : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b,
+                      cardHover.hovered ? 0.24 : 0.16))
       clip: true
 
       Behavior on border.color { ColorAnimation { duration: Style.duration(110) } }
-
-      // Luminous upper frosted-glass sheen letting bright vapor color shine through.
-      Rectangle {
-        anchors.fill: parent
-        radius: parent.radius
-        visible: cardDelegate.blurActive
-        gradient: Gradient {
-          GradientStop {
-            position: 0.0
-            color: Qt.rgba(1, 1, 1, 0.085)
-          }
-          GradientStop {
-            position: 0.52
-            color: Qt.rgba(1, 1, 1, 0.018)
-          }
-          GradientStop { position: 1.0; color: "transparent" }
-        }
-      }
-
-      // Crisp light-facing top specular hairline (accent-tinted on expanded group
-      // lead cards so the start of each expanded cluster anchors clearly).
-      Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.leftMargin: parent.radius
-        anchors.rightMargin: parent.radius
-        height: 1
-        color: cardDelegate.groupExpanded && cardDelegate.isGroupLead
-          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.55)
-          : (cardDelegate.blurActive
-              ? Qt.rgba(1, 1, 1, 0.22)
-              : Qt.rgba(cardDelegate.bar.foreground.r, cardDelegate.bar.foreground.g, cardDelegate.bar.foreground.b, 0.08))
-        opacity: cardDelegate.trackP
-      }
 
       // Calm hover / press surface lift (no heavy accent stripe on ordinary cards).
       Rectangle {
@@ -597,7 +555,7 @@ Item {
         color: cardDelegate.critical ? Commons.Color.urgent : cardDelegate.bar.foreground
         opacity: cardPointer.pressed
           ? 0.08
-          : (cardHover.hovered ? 0.045 : (cardDelegate.critical ? 0.04 : 0))
+          : (cardHover.hovered ? 0.045 : 0)
         Behavior on opacity { NumberAnimation { duration: Style.duration(90) } }
       }
 

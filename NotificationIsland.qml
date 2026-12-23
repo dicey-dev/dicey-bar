@@ -19,7 +19,6 @@ PanelWindow {
 
   required property var bar
   required property var controller
-  required property var platform
   required property Rectangle anchorItem
   required property string screenName
   property real screenHeight: 0
@@ -30,7 +29,6 @@ PanelWindow {
   readonly property bool panelMounted: !!(controller && controller.panelMounted && onThisScreen)
   readonly property bool panelActive: !!(controller && controller.panelActive && onThisScreen)
   readonly property bool emptyPanel: !!(controller && controller.emptyPanel && onThisScreen)
-  readonly property bool blurActive: !!(platform && platform.blurReady)
   readonly property bool bottomBar: !!(bar && bar.position === "bottom")
 
   readonly property string mode: onThisScreen && controller ? controller.mode : "closed"
@@ -193,7 +191,7 @@ PanelWindow {
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.namespace: "dicey-bar-island"
   // Strictly above NotificationBackdrop (WlrLayer.Top) so the backdrop never
-  // intercepts clicks or blurs the cards.
+  // intercepts clicks or shades the cards.
   WlrLayershell.layer: WlrLayer.Overlay
   // Passive toasts NEVER grab keyboard focus; empty and populated panels both
   // prime Exclusive -> OnDemand immediately.
@@ -524,7 +522,6 @@ PanelWindow {
     anchorStartWidth: island.anchorStartWidth
     anchorStartHeight: island.anchorStartHeight
     anchorStartRadius: island.anchorStartRadius
-    blurActive: island.blurActive
     nowSeconds: island.nowSeconds
     bottomBar: island.bottomBar
   }
@@ -539,7 +536,6 @@ PanelWindow {
     controller: island.controller
     maxWidth: island.expandedWidth
     compactLayout: island.compactLayout
-    blurActive: island.blurActive
     bottomBar: island.bottomBar
     dockGap: 0
     revealProgress: island.controller ? island.controller.anchorProgress : 0

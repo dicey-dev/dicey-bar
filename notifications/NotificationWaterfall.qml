@@ -27,7 +27,6 @@ Item {
   required property real anchorStartWidth
   required property real anchorStartHeight
   required property real anchorStartRadius
-  required property bool blurActive
   required property double nowSeconds
   required property bool bottomBar
 
@@ -386,8 +385,8 @@ Item {
   }
 
   // Clips scrolling cards cleanly at the bottom edge of the transparent sticky
-  // header (without shifting ListView geometry or contentY) so the blurred
-  // wallpaper shines right through the header with no dark backing strip.
+  // header (without shifting ListView geometry or contentY) so the
+  // scrim shows right through the header with no backing strip.
   Item {
     id: waterfallClipBox
     x: -waterfallRoot.swipeMargin
@@ -438,7 +437,6 @@ Item {
         anchorStartWidth: waterfallRoot.anchorStartWidth
         anchorStartHeight: waterfallRoot.anchorStartHeight
         anchorStartRadius: waterfallRoot.anchorStartRadius
-        blurActive: waterfallRoot.blurActive
         nowSeconds: waterfallRoot.nowSeconds
         bottomBar: waterfallRoot.bottomBar
         stickyGroupId: waterfallRoot.stickyGroupId
@@ -484,7 +482,6 @@ Item {
         controller: waterfallRoot.controller
         maxWidth: waterfallRoot.expandedWidth
         compactLayout: waterfallRoot.compactLayout
-        blurActive: waterfallRoot.blurActive
         bottomBar: waterfallRoot.bottomBar
         dockGap: 0
         revealProgress: waterfallRoot.controller ? waterfallRoot.controller.dockProgress : 0
@@ -524,7 +521,6 @@ Item {
       groupId: waterfallRoot.stickyGroupId
       groupCount: waterfallRoot.stickyGroupCount
       pinned: true
-      blurActive: waterfallRoot.blurActive
       interactive: !!(waterfallRoot.controller && waterfallRoot.controller.panelActive)
       cardRadius: waterfallRoot.cardRadius
       padX: waterfallRoot.cardPadX

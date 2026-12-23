@@ -2141,7 +2141,6 @@ Item {
           id: notificationBackdrop
           bar: root
           controller: notificationController
-          platform: notificationPlatform
           screen: barWindow.screen
           screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
         }
@@ -2150,7 +2149,6 @@ Item {
           id: notificationIsland
           bar: root
           controller: notificationController
-          platform: notificationPlatform
           anchorItem: centerIsland
           screen: barWindow.screen
           screenName: barWindow.screen ? String(barWindow.screen.name || "") : ""
@@ -2360,7 +2358,6 @@ Item {
   Notifications.NotificationPlatform {
     id: notificationPlatform
     bar: root
-    blurLeaseWanted: notificationController.panelMounted
     onToggleRequested: function(source) { notificationController.togglePanel(source, null) }
   }
 
