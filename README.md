@@ -9,15 +9,19 @@ Theme-aware, drop-in, and built to feel native to your desktop.
 
 ![Dicey Bar: workspaces, clock and status islands floating over the desktop](preview.png)
 
-**Alpha software (0.x).** The current release is **v0.2.0**. Expect rough edges
+**Alpha software (0.x).** The current release is **v0.3.0**. Expect rough edges
 and possible compatibility changes; validation is not a stability guarantee.
 
 An independent Omarchy plugin repository. The plugin ID is **`dicey.bar`**;
 no other Dicey repository, installer, or synchronization service is required.
 
+## Demo
+
+![Dicey Bar demo: hover-expanding center island, notification waterfall center, tray drawer, and Displays panel](docs/demos/dicey-bar.webp)
+
 ## Screenshots
 
-The full bar on a 2560px monitor:
+The full bar on a 1920px (16:9) monitor:
 
 ![Full-width Dicey Bar with left, center and right islands](docs/screenshots/bar.png)
 
@@ -30,10 +34,12 @@ other center widgets. The clock stays where it is:
 
 ![Center island expanded on hover, with indicators to the left of the clock and more widgets to the right](docs/screenshots/island-center-hover.png)
 
-Click a notification stack to unfold it. The newest card stays at the clock
-while the earlier notifications cascade out below it.
+Open the notification waterfall center (via `SUPER+N`, `SUPER+CTRL+,`,
+four-finger swipe up, clicking the unread count, or expanding a toast) to view
+grouped app stacks and opaque toast-matched cards over a theme-aware top scrim,
+with a command dock for DND, Clear all, and Close:
 
-![Four notifications expanded into separate cards with a Collapse button](docs/screenshots/notification-waterfall.png)
+![Notification waterfall center showing grouped Signal stack, Discord, Spotify, Calendar cards, and bottom command dock over a top scrim](docs/screenshots/notification-waterfall.png)
 
 Hover a workspace number to see where each app sits. The highlighted tile
 shows the last focused window. Slide or scroll across the numbers to compare
