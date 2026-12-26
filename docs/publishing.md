@@ -3,7 +3,7 @@
 ## Versioning
 
 `manifest.json` is the single version source of truth. Dicey Bar is alpha
-software and uses `0.x.y` versions, currently **0.2.1**. Use minor increments for
+software and uses `0.x.y` versions, currently **0.3.0**. Use minor increments for
 alpha feature/API changes and patch increments for fixes; 1.0 requires an
 explicit stability decision, so `scripts/version.py major` refuses a 0.x
 version unless `--stable` is also passed (`--stable` is rejected for any other
@@ -102,10 +102,11 @@ and its [shell reference](https://github.com/omacom/omarchy/blob/quattro/docs/om
 
 The root `preview.png` (1600x900) is the optional marketplace preview; the
 marketplace detects it by name and generates its own card and detail images.
-It and `docs/screenshots/` are crops of the rendered bar only, with no windows,
-notifications or personal data. Recapture them after visible changes and check
-every image before committing it. Validation/security scanning never
-means certification, and the marketplace maintainer still decides approval.
+It, `docs/screenshots/`, and `docs/demos/` are clean captures using synthetic
+demo notifications/state only, with no personal data. Recapture them after
+visible changes and check every image before committing it. Validation/security
+scanning never means certification, and the marketplace maintainer still decides
+approval.
 
 ## Form values (owner submits)
 
