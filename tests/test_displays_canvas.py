@@ -139,6 +139,7 @@ Item {
         property var livePlan: Model.planFromLive(monitors, {}, {})
         property var memory: ({})
         property bool confirming: false
+        property int keepCalls: 0
         property bool busy: false
         property bool identifying: false
         property bool isDevInstance: false
@@ -157,7 +158,7 @@ Item {
         function refresh() {}
         function reprobe() {}
         function identify() {}
-        function keep() {}
+        function keep() { keepCalls++ }
         signal refreshed()
         signal brightnessStepQueued(string name, int delta)
         signal brightnessBaseline(string name, int pct)
@@ -221,6 +222,20 @@ Item {
                     verify(!(ox > 0 && oy > 0), A.modelData.name + " overlaps " + B.modelData.name + " by " + ox + "x" + oy + "px")
                 }
             }
+        }
+
+        function test_enter_never_keeps_a_pending_display_change() {
+            var catcher = findBy(widget, function(o) {
+                return typeof o.returnRequested === "function" && typeof o.tabRequested === "function"
+            })
+            verify(catcher !== null)
+            fakeService.keepCalls = 0
+            fakeService.confirming = true
+            // The key handler forwards auto-repeat, so a held Enter arrives as many
+            // returnRequested signals: none of them may confirm the change.
+            for (var i = 0; i < 5; i++) catcher.returnRequested()
+            compare(fakeService.keepCalls, 0)
+            fakeService.confirming = false
         }
 
         function test_vertical_monitor_beside_stacked_monitors_never_overlaps() {

@@ -16,6 +16,15 @@ SPEC = importlib.util.spec_from_file_location("development", ROOT / "scripts/dev
 dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
 PLUGIN_ID = json.loads((ROOT / "manifest.json").read_text())["id"]
+SETTLED_WAKE = json.dumps({"pausedCount": 0, "parkedCount": 0, "busy": False, "confirming": False})
+
+
+def _settled_cmd(*args):
+    if args[-1] == "wakeDisplays":
+        return "woke 0"
+    if args[-1] == "wakeStatus":
+        return SETTLED_WAKE
+    return ""
 
 
 class DevelopmentTest(unittest.TestCase):
@@ -115,7 +124,7 @@ class DevelopmentTest(unittest.TestCase):
             env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
             with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
                  patch.object(dev, "listed", side_effect=[rows, active]), \
-                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev, "command", side_effect=_settled_cmd) as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
                  patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
                 dev.main()
             calls = [call.args for call in command.call_args_list]
@@ -139,7 +148,7 @@ class DevelopmentTest(unittest.TestCase):
             env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
             with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
                  patch.object(dev, "listed", side_effect=[rows, active]), \
-                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev, "command", side_effect=_settled_cmd) as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
                  patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
                 dev.main()
             calls = [call.args for call in command.call_args_list]
@@ -164,7 +173,7 @@ class DevelopmentTest(unittest.TestCase):
             env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
             with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
                  patch.object(dev, "listed", side_effect=[rows, active]), \
-                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev, "command", side_effect=_settled_cmd) as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
                  patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
                 dev.main()
             calls = [call.args for call in command.call_args_list]
@@ -184,7 +193,7 @@ class DevelopmentTest(unittest.TestCase):
             env = {"XDG_CONFIG_HOME": directory + "/config", "XDG_STATE_HOME": directory + "/state"}
             with patch.dict(os.environ, env), patch.object(sys, "argv", ["dev.py", "start"]), \
                  patch.object(dev, "listed", side_effect=[rows, active]), \
-                 patch.object(dev, "command") as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
+                 patch.object(dev, "command", side_effect=_settled_cmd) as command, patch.object(dev, "rescan_until"), patch.object(dev.signal, "signal"), \
                  patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
                 dev.main()
             calls = [call.args for call in command.call_args_list]
@@ -330,6 +339,47 @@ class DevelopmentTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "still paused"):
             run([{"pausedCount": 1, "parkedCount": 0, "busy": False, "confirming": False}])
 
+    def test_restore_keeps_dev_bar_and_journal_until_wake_is_confirmed(self):
+        # Wake IPC failure, an unreadable status with an odd reply, and a Hyprland
+        # readback that never confirms must all abort restore() before any unload.
+        clock = [0.0]
+        active = [{"id": PLUGIN_ID + ".dev", "kinds": ["bar"], "enabled": True}]
+        stuck = json.dumps([{"name": "HDMI-A-1", "disabled": True, "mirrorOf": "none"}])
+        cases = {
+            "wake IPC fails": (subprocess.CalledProcessError(1, "wakeDisplays"), "wake request failed"),
+            "wake IPC missing": (FileNotFoundError("omarchy-shell"), "wake request failed"),
+            "unexpected reply": ("garbage", "unexpected wake reply"),
+            "woke 0 with disabled display": ("woke 0", "disabled or mirrored display"),
+            "display never recovers": ("woke 1", "disabled or mirrored display"),
+        }
+        for label, (wake, message) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
+                journal = Path(directory) / "session.json"
+                journal.write_text(json.dumps({"previous": PLUGIN_ID}))
+                seen = []
+
+                def fake_cmd(*args):
+                    seen.append(args)
+                    if args[-1] == "wakeDisplays":
+                        if isinstance(wake, BaseException):
+                            raise wake
+                        return wake
+                    if args[-1] == "wakeStatus":
+                        return "not json"
+                    if args[:2] == ("hyprctl", "monitors"):
+                        return stuck
+                    return ""
+
+                with patch.object(dev, "listed", return_value=active), \
+                     patch.object(dev, "command", side_effect=fake_cmd), \
+                     patch.object(dev, "rescan_until"), \
+                     patch.object(dev.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                     patch.object(dev.time, "monotonic", side_effect=lambda: clock[0]):
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        dev.restore(journal, Path(directory), PLUGIN_ID)
+                self.assertTrue(journal.exists())
+                self.assertNotIn(("omarchy", "plugin", "enable", PLUGIN_ID), seen)
+
 
 class BarBackupTest(unittest.TestCase):
     """The pre-session `bar` safety net only ever reads shell.json."""
@@ -372,6 +422,10 @@ class BarBackupTest(unittest.TestCase):
         def command(*args):
             if fail_enable and args == ("omarchy", "plugin", "enable", PLUGIN_ID):
                 raise subprocess.CalledProcessError(1, "enable")
+            if args[-1] == "wakeDisplays":
+                return "woke 0"
+            if args[-1] == "wakeStatus":
+                return json.dumps({"pausedCount": 0, "parkedCount": 0, "busy": False, "confirming": False})
             return ""
 
         listed = dict(side_effect=[rows, active]) if action == "start" else dict(return_value=active)
