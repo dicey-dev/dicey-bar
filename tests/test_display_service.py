@@ -29,6 +29,7 @@ STUB_MODULES = {
         "singleton FakeCommands": """QtObject {
     property var started: []
     property var state: ({})
+    property var failing: ({})
 }""",
         "StdioCollector": """QtObject {
     property bool waitForEnd: false
@@ -70,7 +71,7 @@ STUB_MODULES = {
         stdout.text = JSON.stringify(FakeCommands.state)
         // Let the helper's exit handler clear its job before notifying that it
         // stopped. The handler can synchronously submit the next command.
-        exited(0)
+        exited(FakeCommands.failing[launched[3]] ? 1 : 0)
         if (command === launched) running = false
     }
 }""",
@@ -109,6 +110,7 @@ TestCase {
     function init() {
         FakeCommands.started = []
         FakeCommands.state = ({})
+        FakeCommands.failing = ({})
     }
 
     function monitor(name, x) {
@@ -220,6 +222,94 @@ TestCase {
         compare(livePlanFires, 0)
         compare(ddcOffFires, 0)
         compare(service.ddcStatusSerial, statusSerialBefore)
+    }
+
+    function helperCalls(verb) {
+        return commands("python3").filter(function(args) { return args[3] === verb }).length
+    }
+
+    function test_failed_revert_keeps_plan_reports_error_and_retries() {
+        var service = createTemporaryObject(displayService, this)
+        verify(service)
+        var mon = [monitor("eDP-1", 0), monitor("HDMI-A-1", 1920)]
+        var previous = Model.planFromLive(mon, {})
+        var prefs = { openedTextSize: 12 }
+        FakeCommands.state = { monitors: mon, memory: {} }
+        service.confirming = true
+        service.revertPlan = previous
+        service.revertPrefs = prefs
+        FakeCommands.failing = ({ revert: true })
+
+        service.revert()
+
+        tryVerify(function() { return !service.revertInFlight && service.revertFailed })
+        compare(service.revertPlan, previous)
+        compare(service.revertPrefs, prefs)
+        verify(service.lastError.indexOf("Could not restore") === 0, service.lastError)
+        compare(helperCalls("revert"), 1)
+        // Unresolved rollback failure reports busy to dev restore and blocks new Apply.
+        var wakeBefore = JSON.parse(service.wakeStatusJson())
+        verify(wakeBefore.busy)
+        verify(wakeBefore.revertFailed)
+        service.applyFromPanel(previous, {}, null)
+        compare(helperCalls("apply"), 0)
+        compare(service.revertPlan, previous)
+        verify(service.revertFailed)
+
+        // The overlay's retry succeeds once the helper does: only then is the plan dropped.
+        FakeCommands.failing = ({})
+        service.retryRevert()
+        tryVerify(function() { return service.revertPlan === null })
+        verify(!service.revertFailed)
+        compare(service.revertPrefs, null)
+        compare(service.lastError, "")
+        verify(!JSON.parse(service.wakeStatusJson()).busy)
+        compare(helperCalls("revert"), 2)
+
+        // Dismissing a failed revert clears the retry state without crashing.
+        service.confirming = true
+        service.revertPlan = previous
+        service.revertPrefs = prefs
+        FakeCommands.failing = ({ revert: true })
+        service.revert()
+        tryVerify(function() { return !service.revertInFlight && service.revertFailed })
+        service.dismissRevertFailure()
+        verify(!service.revertFailed)
+        compare(service.revertPlan, null)
+        compare(service.revertPrefs, null)
+    }
+
+    function test_successful_revert_clears_plan() {
+        var service = createTemporaryObject(displayService, this)
+        service.confirming = true
+        service.revertPlan = Model.planFromLive([monitor("eDP-1", 0)], {})
+        service.revertPrefs = ({})
+        service.revert()
+        tryVerify(function() { return service.revertPlan === null && !service.revertInFlight })
+        verify(!service.revertFailed)
+        compare(service.lastError, "")
+    }
+
+    function test_persist_failure_rollback_keeps_plan_until_restore_succeeds() {
+        var service = createTemporaryObject(displayService, this)
+        var rollback = Model.planFromLive([monitor("eDP-1", 0)], {})
+        var mon = [monitor("eDP-1", 0), monitor("HDMI-A-1", 1920)]
+        var plan = Model.planFromLive(mon, {})
+        service.monitors = mon
+        service.loaded = true
+        FakeCommands.state = { monitors: mon, memory: {} }
+        FakeCommands.failing = ({ persist: true, revert: true })
+
+        service.commit(plan, {}, rollback, null)
+
+        tryVerify(function() { return service.revertFailed && !service.revertInFlight })
+        compare(service.revertPlan, rollback)
+        verify(service.lastError.indexOf("Could not restore") === 0, service.lastError)
+
+        FakeCommands.failing = ({})
+        service.retryRevert()
+        tryVerify(function() { return service.revertPlan === null })
+        verify(!service.revertFailed)
     }
 
     function test_nightlight_coalesces_queued_updates_and_idle_timer_stops_without_externals() {

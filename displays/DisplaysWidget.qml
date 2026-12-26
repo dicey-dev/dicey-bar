@@ -786,9 +786,12 @@ Panel {
           scrollBy(dy * Style.space(56))
         }
       }
+      // Enter only applies. The panel's key handler forwards auto-repeat, so a
+      // held Enter must never also keep the change: that takes a click on Keep.
       onReturnRequested: {
-        if (root.service && root.service.confirming) root.service.keep()
-        else if (root.dirty) root.apply()
+        if (root.service && (root.service.confirming || root.service.applyInFlight
+            || root.service.revertInFlight || root.service.revertFailed)) return
+        if (root.dirty) root.apply()
       }
       onTextKey: function(t, modifiers) {
         if (t >= "1" && t <= "9") {
@@ -850,7 +853,7 @@ Panel {
                 var f = s.fallbacks[0]
                 return f.name + " fell back to " + f.actual + " instead of " + f.wanted
               }
-              if (s.confirming) return "Confirming changes (" + s.confirmSeconds + "s) · Enter to keep"
+              if (s.confirming) return "Confirming changes (" + s.confirmSeconds + "s) · Click Keep to confirm"
               if (root.applyingPending) return "Syncing brightness before Apply…"
               if (root.noticeText) return root.noticeText
               if (root.dirty) return "Unsaved changes · Apply or press Enter"
@@ -906,7 +909,9 @@ Panel {
 
             Rectangle {
               id: applyBtn
-              readonly property bool canApply: root.dirty && !!root.service && !root.service.confirming && !root.service.applyInFlight && !root.applyingPending
+              readonly property bool canApply: root.dirty && !!root.service
+                && !root.service.confirming && !root.service.applyInFlight
+                && !root.service.revertInFlight && !root.service.revertFailed && !root.applyingPending
               implicitWidth: applyLabel.implicitWidth + Style.space(22)
               implicitHeight: Style.space(28)
               radius: Style.cornerRadius

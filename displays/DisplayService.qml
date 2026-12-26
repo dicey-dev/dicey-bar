@@ -150,6 +150,8 @@ Item {
   property var pendingCommit: null
   property var revertPlan: null
   property var revertPrefs: null
+  // A rollback command failed: revertPlan stays pending and the overlay offers a retry.
+  property bool revertFailed: false
 
   property bool identifying: false
 
@@ -885,7 +887,8 @@ Item {
       pausedCount: paused,
       parkedCount: parked,
       confirming: confirming,
-      busy: confirming || applyInFlight || persistInFlight || revertInFlight || reconcileInFlight || wakePending || reconcilePending
+      revertFailed: revertFailed,
+      busy: confirming || applyInFlight || persistInFlight || revertInFlight || revertFailed || reconcileInFlight || wakePending || reconcilePending
     })
   }
 
@@ -1444,7 +1447,7 @@ Item {
   // first waits for the user to keep it, and safely reverts both displays and
   // any previewed OS-wide preferences if rejected or timed out.
   function applyFromPanel(plan, options, revertSnapshot) {
-    if (confirming || applyInFlight || !plan || !plan.length) return
+    if (confirming || applyInFlight || revertInFlight || revertFailed || !plan || !plan.length) return
     // A mirror-parked monitor never goes out parked on a target the edit
     // turned off or mirrored: it is re-parked, or turned on with none left.
     plan = Model.settleParkedMirrors(plan)
@@ -1462,16 +1465,11 @@ Item {
         service.lastError = service.errorText(data, stderr)
         service.restorePreviewPrefs(revertSnapshot)
         service.panelApplyReverted(revertSnapshot)
-        service.revertInFlight = true
-        service.noteAppliedParks(before)
-        service.runFront(["revert"], JSON.stringify(before), function() {
-          service.revertInFlight = false
-          service.noteAppliedParks(before)
-          service.refresh()
-        })
+        service.restoreLayout(before)
         return
       }
       service.lastError = ""
+      service.revertFailed = false
       if (mustConfirm) {
         service.pendingCommit = { plan: plan, options: opts }
         service.revertPlan = before
@@ -1484,6 +1482,39 @@ Item {
         service.commit(plan, opts, before, revertSnapshot || null)
       }
     })
+  }
+
+  // Runs the safety rollback. The pending plan is cleared only once the helper
+  // succeeds; a failure keeps it, shows the error and leaves a retry on screen.
+  function restoreLayout(plan, clearErrorOnSuccess) {
+    revertInFlight = true
+    noteAppliedParks(plan)
+    runFront(["revert"], JSON.stringify(plan), function(code, data, stderr) {
+      service.revertInFlight = false
+      service.noteAppliedParks(plan)
+      if (code === 0) {
+        service.revertPlan = null
+        service.revertPrefs = null
+        service.revertFailed = false
+        if (clearErrorOnSuccess) service.lastError = ""
+      } else {
+        service.revertPlan = plan
+        service.revertFailed = true
+        service.lastError = "Could not restore the previous display layout: " + service.errorText(data, stderr)
+      }
+      service.refresh()
+    })
+  }
+
+  function retryRevert() {
+    if (!revertFailed || !revertPlan || revertInFlight) return
+    restoreLayout(revertPlan, true)
+  }
+
+  function dismissRevertFailure() {
+    revertFailed = false
+    revertPlan = null
+    revertPrefs = null
   }
 
   function restorePreviewPrefs(snap) {
@@ -1520,19 +1551,15 @@ Item {
         return
       }
       service.lastError = service.errorText(data, stderr)
-      service.revertPlan = null
-      service.revertPrefs = null
       service.restorePreviewPrefs(rollbackPrefs)
       service.panelApplyReverted(rollbackPrefs)
       if (rollbackPlan) {
-        service.revertInFlight = true
-        service.noteAppliedParks(rollbackPlan)
-        service.runFront(["revert"], JSON.stringify(rollbackPlan), function() {
-          service.revertInFlight = false
-          service.noteAppliedParks(rollbackPlan)
-          service.refresh()
-        })
+        service.revertPlan = rollbackPlan
+        service.revertPrefs = rollbackPrefs || null
+        service.restoreLayout(rollbackPlan)
       } else {
+        service.revertPlan = null
+        service.revertPrefs = null
         service.refresh()
       }
     })
@@ -1561,20 +1588,14 @@ Item {
     var previous = revertPlan
     var snap = revertPrefs
     pendingCommit = null
-    revertPlan = null
-    revertPrefs = null
     restorePreviewPrefs(snap)
     panelApplyReverted(snap)
     // Uses `runFront` + `revert` so safety rollback jumps ahead of any queued
     // refresh/nightlight job and never disables the last connected display.
-    if (previous) {
-      revertInFlight = true
-      noteAppliedParks(previous)
-      runFront(["revert"], JSON.stringify(previous), function() {
-        service.revertInFlight = false
-        service.noteAppliedParks(previous)
-        service.refresh()
-      })
+    if (previous) restoreLayout(previous)
+    else {
+      revertPlan = null
+      revertPrefs = null
     }
   }
 
@@ -1675,12 +1696,12 @@ Item {
   // Shown on every screen, so it can still be answered when the new mode
   // leaves one of them black.
   Variants {
-    model: service.confirming ? Quickshell.screens : []
+    model: (service.confirming || service.revertFailed) ? Quickshell.screens : []
 
     PanelWindow {
       required property var modelData
       screen: modelData
-      visible: service.confirming
+      visible: service.confirming || service.revertFailed
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
@@ -1711,7 +1732,7 @@ Item {
           Text {
             anchors.horizontalCenter: parent.horizontalCenter
             textFormat: Text.PlainText
-            text: "Keep these display settings?"
+            text: service.revertFailed ? "Could not restore your displays" : "Keep these display settings?"
             color: Commons.Color.popups.text
             font.family: service.overlayFont
             font.pixelSize: Style.font.title
@@ -1721,7 +1742,7 @@ Item {
           Text {
             anchors.horizontalCenter: parent.horizontalCenter
             textFormat: Text.PlainText
-            text: "Reverting in " + service.confirmSeconds + "s"
+            text: service.revertFailed ? "Retry to restore the previous layout" : "Reverting in " + service.confirmSeconds + "s"
             color: Commons.Color.accent
             font.family: service.overlayFont
             font.pixelSize: Style.font.body
@@ -1733,15 +1754,25 @@ Item {
             spacing: Style.space(10)
 
             Button {
-              text: "Revert"
+              text: service.revertFailed ? "Retry revert" : "Revert"
               bordered: true
               foreground: Commons.Color.popups.text
               fontFamily: service.overlayFont
-              onClicked: service.revert()
+              onClicked: service.revertFailed ? service.retryRevert() : service.revert()
+            }
+
+            Button {
+              visible: service.revertFailed
+              text: "Dismiss"
+              bordered: true
+              foreground: Commons.Color.popups.text
+              fontFamily: service.overlayFont
+              onClicked: service.dismissRevertFailure()
             }
 
             Rectangle {
               id: keepPill
+              visible: !service.revertFailed
               implicitWidth: keepLabel.implicitWidth + Style.space(24)
               implicitHeight: keepLabel.implicitHeight + Style.space(12)
               radius: Style.cornerRadius

@@ -193,15 +193,23 @@ def _wake_settled(status):
     )
 
 
+_WAKE_RETRY_HINT = (
+    "Run 'omarchy-shell omarchy.monitor wakeDisplays' and re-run 'scripts/dev.py restore'; "
+    "the dev bar and recovery journal are kept until displays are recovered."
+)
+
+
 def _wake_dev_displays():
     """Wake any input-paused monitors while dicey.bar.dev is still active and
     wait until DisplayService reports zero paused/parked/busy displays before
-    unloading the dev bar. Refuses to unload if a display is still paused or
-    waiting on an active confirmation timeout."""
+    unloading the dev bar. Raises (so restore keeps the dev bar and journal) if
+    the wake request fails or recovery cannot be confirmed."""
     try:
         reply = str(command("omarchy-shell", "omarchy.monitor", "wakeDisplays") or "").strip()
-    except (OSError, subprocess.SubprocessError):
-        return
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            f"Refusing to unload dicey.bar.dev: the display wake request failed ({exc}). {_WAKE_RETRY_HINT}"
+        ) from exc
     status = _query_wake_status()
     if status is not None:
         if _wake_settled(status):
@@ -224,11 +232,13 @@ def _wake_dev_displays():
                 return
         raise RuntimeError(
             "Refusing to unload dicey.bar.dev while displays are still paused, parked, "
-            "or waiting on an Apply confirmation. Finish or cancel confirmation, run "
-            "'omarchy-shell omarchy.monitor wakeDisplays', and re-run 'scripts/dev.py restore'."
+            "or waiting on an Apply confirmation. Finish or cancel confirmation. " + _WAKE_RETRY_HINT
         )
-    if not reply.startswith("woke ") or reply.startswith("woke 0"):
-        return
+    if not reply.startswith("woke "):
+        raise RuntimeError(
+            f"Refusing to unload dicey.bar.dev: unexpected wake reply {reply!r} and no wake status. "
+            + _WAKE_RETRY_HINT
+        )
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
         try:
@@ -241,6 +251,10 @@ def _wake_dev_displays():
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         time.sleep(0.25)
+    raise RuntimeError(
+        "Refusing to unload dicey.bar.dev: Hyprland still reports a disabled or mirrored display "
+        "after the wake request. " + _WAKE_RETRY_HINT
+    )
 
 
 def read_shell_bar(omarchy_config):
